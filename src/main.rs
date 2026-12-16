@@ -1,11 +1,16 @@
 //! uxcast - stream the Linux desktop to a UxPlay receiver.
 
+mod capture;
 mod discovery;
+mod media;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::Result;
-use clap::{Parser, Subcommand};
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand};
+
+use media::{AudioConfig, AudioSource, Encoder, VideoConfig, VideoSource};
 
 #[derive(Parser)]
 #[command(version, about = "Stream the Linux desktop to a UxPlay receiver")]
@@ -25,11 +30,85 @@ enum Command {
         #[arg(short, long, default_value_t = 3.0)]
         timeout: f64,
     },
+    /// Capture and encode without a receiver; print statistics
+    Capture {
+        /// Run time in seconds
+        #[arg(short, long, default_value_t = 5.0)]
+        time: f64,
+        #[command(flatten)]
+        media: MediaArgs,
+        /// Also write the video to this file (H.264 Annex B, e.g. for ffplay)
+        #[arg(long, value_name = "FILE")]
+        h264: Option<PathBuf>,
+    },
+}
+
+#[derive(Args)]
+struct MediaArgs {
+    /// Video source
+    #[arg(long, value_enum, default_value_t = VideoSource::X11)]
+    video: VideoSource,
+    /// Audio source
+    #[arg(long, value_enum, default_value_t = AudioSource::Monitor)]
+    audio: AudioSource,
+    /// No video
+    #[arg(long, conflicts_with = "no_audio")]
+    no_video: bool,
+    /// No audio
+    #[arg(long)]
+    no_audio: bool,
+    /// H.264 encoder
+    #[arg(long, value_enum, default_value_t = Encoder::Auto)]
+    encoder: Encoder,
+    /// Video size (the screen is scaled to fit)
+    #[arg(long, value_name = "WxH", default_value = "1920x1080", value_parser = parse_size)]
+    size: (u32, u32),
+    /// Frames per second
+    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=60))]
+    fps: u32,
+    /// Video bit rate in kbit/s
+    #[arg(long, default_value_t = 6000, value_parser = clap::value_parser!(u32).range(100..=50000))]
+    bitrate: u32,
+}
+
+impl MediaArgs {
+    fn video(&self) -> Option<VideoConfig> {
+        (!self.no_video).then(|| VideoConfig {
+            source: self.video,
+            encoder: self.encoder,
+            width: self.size.0,
+            height: self.size.1,
+            fps: self.fps,
+            bitrate_kbps: self.bitrate,
+            keyframe_interval: self.fps * 2,
+        })
+    }
+
+    fn audio(&self) -> Option<AudioConfig> {
+        (!self.no_audio).then_some(AudioConfig { source: self.audio })
+    }
+}
+
+fn parse_size(s: &str) -> Result<(u32, u32)> {
+    let (w, h) = s.split_once('x').context("expected WIDTHxHEIGHT")?;
+    let (w, h): (u32, u32) = (w.parse()?, h.parse()?);
+    // even sizes for 4:2:0 chroma; limits of common H.264 decoders
+    anyhow::ensure!(
+        (160..=4096).contains(&w) && (120..=2304).contains(&h) && w % 2 == 0 && h % 2 == 0,
+        "size must be even, 160x120 to 4096x2304"
+    );
+    Ok((w, h))
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Scan { json, timeout } => cmd_scan(json, timeout),
+        Command::Capture { time, media, h264 } => capture::run(
+            time,
+            media.video().as_ref(),
+            media.audio().as_ref(),
+            h264.as_deref(),
+        ),
     }
 }
 
@@ -44,7 +123,11 @@ fn cmd_scan(json: bool, timeout: f64) -> Result<()> {
         return Ok(());
     }
     for r in &receivers {
-        let addr = r.addresses.first().map(|a| a.to_string()).unwrap_or_default();
+        let addr = r
+            .addresses
+            .first()
+            .map(|a| a.to_string())
+            .unwrap_or_default();
         let port = |p: Option<u16>| p.map_or("-".into(), |p| p.to_string());
         println!(
             "{}  {}  airplay:{} raop:{}  features:{}  {}{}{}",
@@ -55,7 +138,11 @@ fn cmd_scan(json: bool, timeout: f64) -> Result<()> {
             r.features.map_or("-".into(), |f| format!("{f:#x}")),
             r.model.as_deref().unwrap_or("-"),
             if r.password { "  (password)" } else { "" },
-            if r.open { "  [usable]" } else { "  (no open mode: not usable)" },
+            if r.open {
+                "  [usable]"
+            } else {
+                "  (no open mode: not usable)"
+            },
         );
     }
     Ok(())
