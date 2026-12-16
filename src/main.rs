@@ -1,8 +1,11 @@
 //! uxcast - stream the Linux desktop to a UxPlay receiver.
 
 mod capture;
+mod clock;
+mod connect;
 mod discovery;
 mod media;
+mod proto;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -40,6 +43,14 @@ enum Command {
         /// Also write the video to this file (H.264 Annex B, e.g. for ffplay)
         #[arg(long, value_name = "FILE")]
         h264: Option<PathBuf>,
+    },
+    /// Connect to a receiver, set up streams and disconnect again (protocol test)
+    Connect {
+        /// Receiver name (as `scan` shows it) or HOST:PORT; default: the only usable receiver
+        receiver: Option<String>,
+        /// How long to keep the session, in seconds
+        #[arg(long, default_value_t = 5.0)]
+        hold: f64,
     },
 }
 
@@ -109,6 +120,7 @@ fn main() -> Result<()> {
             media.audio().as_ref(),
             h264.as_deref(),
         ),
+        Command::Connect { receiver, hold } => connect::run(receiver.as_deref(), hold),
     }
 }
 
