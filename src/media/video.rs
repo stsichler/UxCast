@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use gstreamer as gst;
 
+use super::portal::{self, ScreenCast};
 use super::{Pipeline, element_exists};
 
 /// Time the encoder gets to deliver its first frame before it counts as broken.
@@ -18,8 +19,12 @@ const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum VideoSource {
+    /// The screen: Wayland in a Wayland session, else X11
+    Screen,
     /// X11 screen ($DISPLAY)
     X11,
+    /// Wayland screen via the desktop's ScreenCast portal (PipeWire)
+    Wayland,
     /// Moving test pattern
     Test,
 }
@@ -168,7 +173,7 @@ pub struct VideoConfig {
 impl Default for VideoConfig {
     fn default() -> Self {
         Self {
-            source: VideoSource::X11,
+            source: VideoSource::Screen,
             codec: CodecChoice::Auto,
             encoder: Encoder::Auto,
             width: 1920,
@@ -181,26 +186,43 @@ impl Default for VideoConfig {
 }
 
 impl VideoConfig {
-    fn pipeline(&self, codec: Codec, encoder: Encoder) -> String {
+    /// Source part of the pipeline. A Wayland screen cast must stay open
+    /// while the pipeline runs.
+    fn source(&self) -> Result<(String, Option<ScreenCast>)> {
         let (w, h, fps) = (self.width, self.height, self.fps);
-        let src = match self.source {
-            VideoSource::X11 => {
+        let source = match self.source {
+            VideoSource::Screen if portal::is_wayland_session() => VideoSource::Wayland,
+            VideoSource::Screen => VideoSource::X11,
+            s => s,
+        };
+        Ok(match source {
+            VideoSource::X11 => (
                 format!(
                     "ximagesrc use-damage=false show-pointer=true ! video/x-raw,framerate={fps}/1"
-                )
-            }
-            VideoSource::Test => format!(
-                "videotestsrc is-live=true pattern=ball ! video/x-raw,width={w},height={h},framerate={fps}/1"
+                ),
+                None,
             ),
-        };
+            VideoSource::Wayland => {
+                let cast = ScreenCast::open()?;
+                (cast.source(fps), Some(cast))
+            }
+            VideoSource::Test => (
+                format!(
+                    "videotestsrc is-live=true pattern=ball ! video/x-raw,width={w},height={h},framerate={fps}/1"
+                ),
+                None,
+            ),
+            VideoSource::Screen => unreachable!(),
+        })
+    }
+
+    fn pipeline(&self, src: &str, codec: Codec, encoder: Encoder) -> String {
         // the leaky queue drops raw frames when the encoder falls behind;
         // encoded frames are never dropped (that would break the stream)
         format!(
             "{src} ! queue leaky=downstream max-size-buffers=2 max-size-bytes=0 max-size-time=0 \
-             ! videoscale add-borders=true ! videoconvert n-threads=0 \
-             ! video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1{} \
-             ! {} ! {} ! appsink name=sink sync=false max-buffers=8 drop=false",
-            encoder.input_caps(),
+             ! {} ! {} ! {} ! appsink name=sink sync=false max-buffers=8 drop=false",
+            scale(self.width, self.height, encoder.input_caps()),
             encoder.pipeline_part(codec, self),
             codec.parser()
         )
@@ -233,6 +255,15 @@ impl VideoConfig {
     }
 }
 
+/// Scale to the output size without distortion: black bars fill the rest
+/// (left/right or top/bottom). Needs a correct pixel aspect ratio upstream.
+fn scale(width: u32, height: u32, extra_caps: &str) -> String {
+    format!(
+        "videoscale add-borders=true ! videoconvert n-threads=0 \
+         ! video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1{extra_caps}"
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct VideoFrame {
     pub codec: Codec,
@@ -257,6 +288,8 @@ impl VideoFrame {
 
 pub struct VideoStream {
     pipeline: Pipeline,
+    /// Wayland screen cast; dropped after the pipeline.
+    _cast: Option<ScreenCast>,
     codec: Codec,
     encoder: Encoder,
     codec_data: Option<Vec<u8>>,
@@ -277,11 +310,15 @@ impl VideoStream {
             let names: Vec<_> = all.iter().map(|(c, e)| e.element(*c).unwrap()).collect();
             bail!("no video encoder found (GStreamer: {})", names.join(", "));
         }
+        let (src, mut cast) = cfg.source()?;
         let several = candidates.len() > 1;
         let mut error = None;
         for (codec, encoder) in candidates {
-            match Self::try_start(cfg, codec, encoder) {
-                Ok(s) => return Ok(s),
+            match Self::try_start(&cfg.pipeline(&src, codec, encoder), codec, encoder) {
+                Ok(mut s) => {
+                    s._cast = cast.take();
+                    return Ok(s);
+                }
                 Err(e) if several => {
                     eprintln!(
                         "warning: encoder {} does not work: {e:#}",
@@ -295,10 +332,11 @@ impl VideoStream {
         Err(error.expect("at least one candidate"))
     }
 
-    fn try_start(cfg: &VideoConfig, codec: Codec, encoder: Encoder) -> Result<Self> {
-        let pipeline = Pipeline::start(&cfg.pipeline(codec, encoder))?;
+    fn try_start(description: &str, codec: Codec, encoder: Encoder) -> Result<Self> {
+        let pipeline = Pipeline::start(description)?;
         let mut s = Self {
             pipeline,
+            _cast: None,
             codec,
             encoder,
             codec_data: None,
@@ -587,6 +625,37 @@ pub mod tests {
         assert_eq!(
             cfg(CodecChoice::H265, Encoder::Auto).candidates().unwrap(),
             [(Codec::H265, Encoder::Nvenc), (Codec::H265, Encoder::Va)]
+        );
+    }
+
+    /// Scale a white picture of `w`x`h` to 320x180; gray values of the
+    /// first column, middle column, first row and middle row.
+    fn scaled_white(w: u32, h: u32) -> [u8; 4] {
+        super::super::init().unwrap();
+        let p = Pipeline::start(&format!(
+            "videotestsrc num-buffers=1 pattern=white ! video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1 \
+             ! {} ! appsink name=sink",
+            scale(320, 180, ",format=GRAY8")
+        ))
+        .unwrap();
+        let sample = p.pull(Duration::from_secs(5)).unwrap().unwrap();
+        let map = sample.buffer().unwrap().map_readable().unwrap();
+        let stride = map.len() / 180;
+        let px = |x: usize, y: usize| map[y * stride + x];
+        [px(0, 90), px(160, 90), px(160, 0), px(160, 90)]
+    }
+
+    #[test]
+    fn scaling_adds_bars_instead_of_stretching() {
+        let [left, _, top, middle] = scaled_white(400, 300); // 4:3
+        assert!(
+            left < 30 && top > 200 && middle > 200,
+            "bars left and right"
+        );
+        let [left, _, top, middle] = scaled_white(640, 200); // 16:5
+        assert!(
+            left > 200 && top < 30 && middle > 200,
+            "bars top and bottom"
         );
     }
 

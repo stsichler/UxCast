@@ -6,6 +6,7 @@
 
 pub mod alac;
 mod audio;
+mod portal;
 pub mod video;
 
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};

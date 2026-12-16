@@ -71,7 +71,7 @@ enum Command {
 #[derive(Args)]
 struct MediaArgs {
     /// Video source
-    #[arg(long, value_enum, default_value_t = VideoSource::X11)]
+    #[arg(long, value_enum, default_value_t = VideoSource::Screen)]
     video: VideoSource,
     /// Audio source
     #[arg(long, value_enum, default_value_t = AudioSource::Monitor)]

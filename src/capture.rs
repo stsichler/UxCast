@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
+use crate::clock;
 use crate::media::alac::{self, FRAME_SAMPLES, SAMPLE_RATE};
 use crate::media::{self, AudioConfig, AudioStream, VideoConfig, VideoStream};
 
@@ -52,11 +53,13 @@ fn capture_video(cfg: &VideoConfig, run_time: Duration, dump: Option<&Path>) -> 
     let mut codec_data = Vec::new();
     let (mut frames, mut keyframes, mut bytes) = (0u64, 0u64, 0usize);
     let (mut first, mut last, mut max_gap) = (None, Duration::ZERO, Duration::ZERO);
+    let mut ages = Vec::new();
     let (mut last_key, mut key_min, mut key_max) = (None::<u64>, u64::MAX, 0);
     while Instant::now() < deadline {
         let Some(f) = stream.next(POLL)? else {
             continue;
         };
+        ages.push(clock::now().saturating_sub(f.time));
         if let Some(cd) = &f.codec_data {
             codec_data.clone_from(cd);
         }
@@ -100,13 +103,20 @@ fn capture_video(cfg: &VideoConfig, run_time: Duration, dump: Option<&Path>) -> 
     };
     Ok(format!(
         "video: {} {} {}x{}, {frames} frames in {span:.1} s ({fps:.1} fps), {keyframes} keyframes \
-         (every {interval} frames), {kbps:.0} kbit/s, max gap {} ms",
+         (every {interval} frames), {kbps:.0} kbit/s, max gap {} ms, \
+         latency {} ms (median, capture to encoded)",
         stream.codec().name(),
         stream.encoder_name(),
         cfg.width,
         cfg.height,
-        max_gap.as_millis()
+        max_gap.as_millis(),
+        median(&mut ages).as_millis()
     ))
+}
+
+fn median(v: &mut [Duration]) -> Duration {
+    v.sort();
+    v.get(v.len() / 2).copied().unwrap_or_default()
 }
 
 fn capture_audio(cfg: &AudioConfig, run_time: Duration) -> Result<String> {

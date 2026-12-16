@@ -8,6 +8,7 @@ license = "GPL-3.0-or-later"
 [dependencies]
 aes = "0.9"
 anyhow = "1.0.105"
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
 clap = { version = "4.6.10", features = ["derive"] }
 ctr = "0.10"
 ed25519-dalek = "3"
