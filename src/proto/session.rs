@@ -13,7 +13,10 @@ use super::rtsp::{BINARY_PLIST, Rtsp};
 use super::timing::TimingServer;
 use crate::media::alac;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// Connecting and waiting for a reply; UxPlay answers within milliseconds.
+const TIMEOUT: Duration = Duration::from_secs(5);
+/// Waiting for the TEARDOWN reply after an error.
+const ABORT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Stream types in SETUP.
 const STREAM_MIRROR: u64 = 110;
 const STREAM_AUDIO: u64 = 96;
@@ -34,7 +37,6 @@ pub struct MirrorSetup {
     /// TCP port for the video stream.
     pub data_port: u16,
     /// Part of the video key derivation.
-    #[allow(dead_code)] // used by the transport (phase 6)
     pub stream_connection_id: u64,
 }
 
@@ -51,9 +53,7 @@ pub struct Session {
     timing: TimingServer,
     url: String,
     /// Stream key (open mode) and audio IV.
-    #[allow(dead_code)] // used by the transport (phase 5/6)
     pub aes_key: [u8; 16],
-    #[allow(dead_code)]
     pub aes_iv: [u8; 16],
 }
 
@@ -171,6 +171,13 @@ impl Session {
     pub fn teardown(mut self) -> Result<()> {
         self.rtsp.request("TEARDOWN", &self.url, None, &[])?;
         Ok(())
+    }
+
+    /// End the session after an error: try TEARDOWN, but do not wait long
+    /// for a receiver that may be gone.
+    pub fn abort(mut self) {
+        let _ = self.rtsp.set_timeout(ABORT_TIMEOUT);
+        let _ = self.rtsp.request("TEARDOWN", &self.url, None, &[]);
     }
 }
 

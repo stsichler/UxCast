@@ -234,7 +234,7 @@ impl VideoStream {
         let data = strip_aud(&buffer.map_readable()?)?;
         let time = self
             .pipeline
-            .clock_time(buffer.pts())
+            .clock_time(&sample)
             .context("video frame without timestamp")?;
         let keyframe = !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT);
         Ok(Some(VideoFrame {
@@ -386,6 +386,10 @@ mod tests {
             );
         }
         assert!(frames[0].keyframe && frames[0].codec_data.is_some());
+        // frame times are capture times on the sender clock (encoders shift
+        // buffer timestamps by 1000 hours; the segment undoes that)
+        let age = crate::clock::now().as_secs_f64() - frames[59].time.as_secs_f64();
+        assert!((0.0..1.0).contains(&age), "last frame is {age} s old");
         for pair in frames.windows(2) {
             assert!(pair[1].time > pair[0].time, "timestamps increase");
         }

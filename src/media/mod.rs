@@ -1,15 +1,15 @@
 //! Capture and encoding with GStreamer: H.264 video, PCM audio for ALAC.
 //!
 //! Each stream runs its own pipeline ending in an `appsink`. Both use the
-//! GStreamer system clock (CLOCK_MONOTONIC), so frame times of audio and video
-//! are directly comparable.
+//! GStreamer system clock (CLOCK_MONOTONIC, the same as [`crate::clock`]),
+//! so frame times of audio and video are directly comparable.
 
 pub mod alac;
 mod audio;
 mod video;
 
-pub use audio::{AudioConfig, AudioSource, AudioStream};
-pub use video::{Encoder, VideoConfig, VideoSource, VideoStream, annex_b};
+pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
+pub use video::{Encoder, VideoConfig, VideoFrame, VideoSource, VideoStream, annex_b};
 
 use std::time::Duration;
 
@@ -21,12 +21,6 @@ use gstreamer_app as gst_app;
 /// Initialise GStreamer; may be called more than once.
 pub fn init() -> Result<()> {
     gst::init().context("cannot initialise GStreamer")
-}
-
-/// Current time of the clock all frame times refer to.
-#[allow(dead_code)] // used by the transport (phase 5/6)
-pub fn now() -> Duration {
-    clock_to_duration(gst::SystemClock::obtain().time())
 }
 
 fn clock_to_duration(t: gst::ClockTime) -> Duration {
@@ -90,14 +84,34 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Clock time of a buffer timestamp (running time + base time).
-    fn clock_time(&self, pts: Option<gst::ClockTime>) -> Option<Duration> {
-        Some(clock_to_duration(pts? + self.pipeline.base_time()?))
+    /// Clock time of a sample's buffer (running time + base time). The
+    /// running time comes from the segment: encoders shift timestamps (e.g.
+    /// by 1000 hours) and move the segment start along.
+    fn clock_time(&self, sample: &gst::Sample) -> Option<Duration> {
+        let pts = sample.buffer()?.pts()?;
+        let segment = sample.segment()?.downcast_ref::<gst::ClockTime>()?;
+        let running = segment.to_running_time(pts)?;
+        Some(clock_to_duration(running + self.pipeline.base_time()?))
     }
 }
 
 impl Drop for Pipeline {
     fn drop(&mut self) {
         let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frame times are only comparable with protocol times if GStreamer's
+    /// system clock is CLOCK_MONOTONIC.
+    #[test]
+    fn system_clock_is_monotonic_clock() {
+        init().unwrap();
+        let gst_now = clock_to_duration(gst::SystemClock::obtain().time());
+        let diff = gst_now.as_secs_f64() - crate::clock::now().as_secs_f64();
+        assert!(diff.abs() < 0.01, "GStreamer clock differs by {diff} s");
     }
 }

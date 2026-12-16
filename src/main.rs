@@ -1,6 +1,7 @@
 //! uxcast - stream the Linux desktop to a UxPlay receiver.
 
 mod capture;
+mod cast;
 mod clock;
 mod connect;
 mod discovery;
@@ -51,6 +52,19 @@ enum Command {
         /// How long to keep the session, in seconds
         #[arg(long, default_value_t = 5.0)]
         hold: f64,
+    },
+    /// Stream screen and sound to a receiver until Ctrl+C
+    Cast {
+        /// Receiver name (as `scan` shows it) or HOST:PORT; default: the only usable receiver
+        receiver: Option<String>,
+        /// Stop after this many seconds
+        #[arg(short, long)]
+        time: Option<f64>,
+        #[command(flatten)]
+        media: MediaArgs,
+        /// Also write the sent video to this file (H.264 Annex B)
+        #[arg(long, value_name = "FILE")]
+        h264: Option<PathBuf>,
     },
 }
 
@@ -111,8 +125,26 @@ fn parse_size(s: &str) -> Result<(u32, u32)> {
     Ok((w, h))
 }
 
-fn main() -> Result<()> {
-    match Cli::parse().command {
+fn main() {
+    let code = match run(Cli::parse()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            1
+        }
+    };
+    // Everything is torn down at this point. End without the C exit
+    // handlers: after a stalled NVENC encoder, the NVIDIA driver's handler
+    // blocks forever (seen with driver/GStreamer 1.24).
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    // SAFETY: no further code runs; output is flushed above
+    unsafe { libc::_exit(code) }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    match cli.command {
         Command::Scan { json, timeout } => cmd_scan(json, timeout),
         Command::Capture { time, media, h264 } => capture::run(
             time,
@@ -121,6 +153,18 @@ fn main() -> Result<()> {
             h264.as_deref(),
         ),
         Command::Connect { receiver, hold } => connect::run(receiver.as_deref(), hold),
+        Command::Cast {
+            receiver,
+            time,
+            media,
+            h264,
+        } => cast::run(&cast::Options {
+            receiver: receiver.as_deref(),
+            time,
+            video: media.video().as_ref(),
+            audio: media.audio().as_ref(),
+            h264: h264.as_deref(),
+        }),
     }
 }
 

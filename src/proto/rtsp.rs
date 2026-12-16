@@ -52,6 +52,13 @@ impl Rtsp {
         Ok(self.writer.local_addr()?)
     }
 
+    /// Change how long to wait for sending and for replies.
+    pub fn set_timeout(&self, timeout: Duration) -> Result<()> {
+        self.writer.set_read_timeout(Some(timeout))?;
+        self.writer.set_write_timeout(Some(timeout))?;
+        Ok(())
+    }
+
     pub fn peer_addr(&self) -> Result<SocketAddr> {
         Ok(self.writer.peer_addr()?)
     }

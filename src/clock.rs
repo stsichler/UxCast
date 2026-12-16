@@ -20,9 +20,14 @@ pub fn now() -> Duration {
 /// NTP timestamp (Q32.32) of a sender clock time. Like Apple senders, the
 /// epoch is arbitrary (here: boot), shifted by 1900..1970.
 pub fn ntp(t: Duration) -> u64 {
-    let secs = t.as_secs() + NTP_EPOCH_OFFSET;
+    q32(t) + (NTP_EPOCH_OFFSET << 32)
+}
+
+/// Time as Q32.32 seconds, without the NTP epoch shift (mirroring video
+/// timestamps are sent like this).
+pub fn q32(t: Duration) -> u64 {
     let frac = (u64::from(t.subsec_nanos()) << 32) / 1_000_000_000;
-    (secs << 32) | frac
+    (t.as_secs() << 32) | frac
 }
 
 #[cfg(test)]

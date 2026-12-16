@@ -81,7 +81,7 @@ impl AudioStream {
             let buffer = sample.buffer().context("audio sample without buffer")?;
             let time = self
                 .pipeline
-                .clock_time(buffer.pts())
+                .clock_time(&sample)
                 .context("audio buffer without timestamp")?;
             // follow the clock: re-anchor the pending samples on each buffer
             self.pending_time =
@@ -124,6 +124,8 @@ mod tests {
                     .expect("audio within 2 s")
             })
             .collect();
+        let age = crate::clock::now().as_secs_f64() - frames[249].time.as_secs_f64();
+        assert!((0.0..1.0).contains(&age), "last frame is {age} s old");
         for (i, f) in frames.iter().enumerate() {
             assert_eq!(f.position, (i * FRAME_SAMPLES) as u64);
             assert_eq!(f.samples.len(), FRAME_SAMPLES * CHANNELS);

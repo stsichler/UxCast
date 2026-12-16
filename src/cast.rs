@@ -1,0 +1,232 @@
+//! `uxcast cast`: stream to a receiver until stopped (Ctrl+C) or the time is up.
+
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::net::{SocketAddr, UdpSocket};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+
+use crate::connect;
+use crate::media::alac::{FRAME_SAMPLES, SAMPLE_RATE};
+use crate::media::{self, AudioConfig, AudioStream, VideoConfig, VideoStream};
+use crate::proto::{AudioSender, MirrorSender, Session};
+
+const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(100);
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+fn install_signal_handlers() {
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler only stores to an atomic, which is async-signal-safe
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+    }
+}
+
+pub struct Options<'a> {
+    pub receiver: Option<&'a str>,
+    pub time: Option<f64>,
+    pub video: Option<&'a VideoConfig>,
+    pub audio: Option<&'a AudioConfig>,
+    /// Also write the sent video to this file (Annex B).
+    pub h264: Option<&'a Path>,
+}
+
+#[derive(Default)]
+struct Stats {
+    encoder: &'static str,
+    video_frames: u64,
+    video_bytes: u64,
+    audio_frames: u64,
+    resent: u64,
+    seconds: f64,
+}
+
+pub fn run(opts: &Options) -> Result<()> {
+    if opts.video.is_none() && opts.audio.is_none() {
+        bail!("nothing to stream");
+    }
+    install_signal_handlers();
+    let target = connect::resolve(opts.receiver)?;
+    println!("connecting to {} ({})", target.name, target.addr);
+    let mut session = Session::connect(&target)?;
+    let s = match stream(&mut session, opts) {
+        Ok(s) => s,
+        Err(e) => {
+            session.abort();
+            return Err(e);
+        }
+    };
+    let timing = session.timing_requests();
+    session.teardown()?;
+    let mut parts = Vec::new();
+    if opts.video.is_some() {
+        let kbps = if s.seconds > 0.0 {
+            s.video_bytes as f64 * 8.0 / s.seconds / 1000.0
+        } else {
+            0.0
+        };
+        parts.push(format!(
+            "video {} frames ({}, {kbps:.0} kbit/s)",
+            s.video_frames, s.encoder
+        ));
+    }
+    if opts.audio.is_some() {
+        let secs = s.audio_frames as f64 * FRAME_SAMPLES as f64 / f64::from(SAMPLE_RATE);
+        parts.push(format!(
+            "audio {} frames ({secs:.1} s, {} resent)",
+            s.audio_frames, s.resent
+        ));
+    }
+    println!(
+        "stopped after {:.1} s: {}; {timing} time requests",
+        s.seconds,
+        parts.join(", ")
+    );
+    Ok(())
+}
+
+fn stream(session: &mut Session, opts: &Options) -> Result<Stats> {
+    let peer = session.peer_addr()?.ip();
+    let mirror_ports = opts.video.map(|_| session.setup_mirror()).transpose()?;
+    let audio_ports = match opts.audio {
+        Some(_) => {
+            let control = UdpSocket::bind(if peer.is_ipv4() {
+                "0.0.0.0:0"
+            } else {
+                "[::]:0"
+            })?;
+            let ports = session.setup_audio(control.local_addr()?.port())?;
+            Some((control, ports))
+        }
+        None => None,
+    };
+    session.record()?;
+
+    let video = match (opts.video, mirror_ports) {
+        (Some(cfg), Some(m)) => {
+            let stream = VideoStream::start(cfg)?;
+            let addr = SocketAddr::new(peer, m.data_port);
+            let sender = MirrorSender::connect(
+                addr,
+                &session.aes_key,
+                m.stream_connection_id,
+                cfg.width,
+                cfg.height,
+            )?;
+            Some((stream, sender))
+        }
+        _ => None,
+    };
+    let audio = match (opts.audio, audio_ports) {
+        (Some(cfg), Some((control, p))) => {
+            let sender = AudioSender::new(
+                control,
+                SocketAddr::new(peer, p.data_port),
+                SocketAddr::new(peer, p.control_port),
+                &session.aes_key,
+                &session.aes_iv,
+            )?;
+            Some((AudioStream::start(cfg)?, sender))
+        }
+        _ => None,
+    };
+    let mut file = match opts.h264 {
+        Some(p) => Some(BufWriter::new(
+            File::create(p).with_context(|| format!("cannot create {}", p.display()))?,
+        )),
+        None => None,
+    };
+    println!("streaming (Ctrl+C to stop)");
+    let start = Instant::now();
+    let end = opts
+        .time
+        .map(|t| start + Duration::from_secs_f64(t.max(0.0)));
+
+    std::thread::scope(|s| {
+        let video_thread = video.map(|(mut stream, mut sender)| {
+            s.spawn(move || -> Result<(&'static str, u64, u64)> {
+                let (mut frames, mut avcc) = (0, Vec::new());
+                while !STOP.load(Ordering::Relaxed) {
+                    let Some(f) = stream.next(POLL)? else {
+                        continue;
+                    };
+                    if let Some(cd) = &f.codec_data {
+                        avcc.clone_from(cd);
+                    }
+                    if sender.send(&f)? {
+                        frames += 1;
+                        if let Some(w) = &mut file {
+                            w.write_all(&media::annex_b(&avcc, &f)?)?;
+                        }
+                    }
+                }
+                if let Some(w) = &mut file {
+                    w.flush()?;
+                }
+                Ok((stream.encoder().element(), frames, sender.bytes()))
+            })
+        });
+        let audio_thread = audio.map(|(mut stream, mut sender)| {
+            s.spawn(move || -> Result<(u64, u64)> {
+                let mut frames = 0;
+                while !STOP.load(Ordering::Relaxed) {
+                    if let Some(f) = stream.next(POLL)? {
+                        sender.send(&f)?;
+                        frames += 1;
+                    }
+                }
+                Ok((frames, sender.resent()))
+            })
+        });
+
+        let mut error = None;
+        let mut next_feedback = Instant::now() + FEEDBACK_INTERVAL;
+        while !STOP.load(Ordering::Relaxed)
+            && !video_thread.as_ref().is_some_and(|t| t.is_finished())
+            && !audio_thread.as_ref().is_some_and(|t| t.is_finished())
+            && !end.is_some_and(|e| Instant::now() >= e)
+        {
+            std::thread::sleep(POLL);
+            if Instant::now() >= next_feedback {
+                if let Err(e) = session.feedback() {
+                    error = Some(e.context("receiver does not answer"));
+                    break;
+                }
+                next_feedback += FEEDBACK_INTERVAL;
+            }
+        }
+        STOP.store(true, Ordering::Relaxed);
+        let mut stats = Stats {
+            seconds: start.elapsed().as_secs_f64(),
+            ..Default::default()
+        };
+        if let Some(t) = video_thread {
+            match t.join().expect("video thread panicked") {
+                Ok((enc, frames, bytes)) => {
+                    (stats.encoder, stats.video_frames, stats.video_bytes) = (enc, frames, bytes)
+                }
+                Err(e) => error = error.or(Some(e.context("video"))),
+            }
+        }
+        if let Some(t) = audio_thread {
+            match t.join().expect("audio thread panicked") {
+                Ok((frames, resent)) => (stats.audio_frames, stats.resent) = (frames, resent),
+                Err(e) => error = error.or(Some(e.context("audio"))),
+            }
+        }
+        match error {
+            Some(e) => Err(e),
+            None => Ok(stats),
+        }
+    })
+}
