@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 
-use media::{AudioConfig, AudioSource, Encoder, VideoConfig, VideoSource};
+use media::{AudioConfig, AudioSource, CodecChoice, Encoder, VideoConfig, VideoSource};
 
 #[derive(Parser)]
 #[command(version, about = "Stream the Linux desktop to a UxPlay receiver")]
@@ -41,9 +41,9 @@ enum Command {
         time: f64,
         #[command(flatten)]
         media: MediaArgs,
-        /// Also write the video to this file (H.264 Annex B, e.g. for ffplay)
+        /// Also write the video to this file (raw H.264/H.265, e.g. for ffplay)
         #[arg(long, value_name = "FILE")]
-        h264: Option<PathBuf>,
+        dump: Option<PathBuf>,
     },
     /// Connect to a receiver, set up streams and disconnect again (protocol test)
     Connect {
@@ -62,9 +62,9 @@ enum Command {
         time: Option<f64>,
         #[command(flatten)]
         media: MediaArgs,
-        /// Also write the sent video to this file (H.264 Annex B)
+        /// Also write the sent video to this file (raw H.264/H.265)
         #[arg(long, value_name = "FILE")]
-        h264: Option<PathBuf>,
+        dump: Option<PathBuf>,
     },
 }
 
@@ -82,7 +82,10 @@ struct MediaArgs {
     /// No audio
     #[arg(long)]
     no_audio: bool,
-    /// H.264 encoder
+    /// Video codec; auto: H.265 if the receiver accepts it and a hardware encoder works
+    #[arg(long, value_enum, default_value_t = CodecChoice::Auto)]
+    codec: CodecChoice,
+    /// Video encoder
     #[arg(long, value_enum, default_value_t = Encoder::Auto)]
     encoder: Encoder,
     /// Video size (the screen is scaled to fit)
@@ -100,6 +103,7 @@ impl MediaArgs {
     fn video(&self) -> Option<VideoConfig> {
         (!self.no_video).then(|| VideoConfig {
             source: self.video,
+            codec: self.codec,
             encoder: self.encoder,
             width: self.size.0,
             height: self.size.1,
@@ -146,24 +150,24 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Scan { json, timeout } => cmd_scan(json, timeout),
-        Command::Capture { time, media, h264 } => capture::run(
+        Command::Capture { time, media, dump } => capture::run(
             time,
             media.video().as_ref(),
             media.audio().as_ref(),
-            h264.as_deref(),
+            dump.as_deref(),
         ),
         Command::Connect { receiver, hold } => connect::run(receiver.as_deref(), hold),
         Command::Cast {
             receiver,
             time,
             media,
-            h264,
+            dump,
         } => cast::run(&cast::Options {
             receiver: receiver.as_deref(),
             time,
             video: media.video().as_ref(),
             audio: media.audio().as_ref(),
-            h264: h264.as_deref(),
+            dump: dump.as_deref(),
         }),
     }
 }

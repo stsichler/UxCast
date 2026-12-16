@@ -30,6 +30,16 @@ pub struct Target {
     pub addr: SocketAddr,
     /// Receiver's Ed25519 key from mDNS (TXT `pk`); checked when pairing.
     pub public_key: Option<[u8; 32]>,
+    /// AirPlay feature mask from mDNS, if known.
+    pub features: Option<u64>,
+}
+
+impl Target {
+    /// Whether the receiver accepts H.265 (feature bit 42,
+    /// SupportsScreenMultiCodec); `None` if unknown.
+    pub fn supports_h265(&self) -> Option<bool> {
+        self.features.map(|f| f & (1 << 42) != 0)
+    }
 }
 
 #[derive(Debug)]

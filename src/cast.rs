@@ -11,8 +11,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::connect;
 use crate::media::alac::{FRAME_SAMPLES, SAMPLE_RATE};
-use crate::media::{self, AudioConfig, AudioStream, VideoConfig, VideoStream};
-use crate::proto::{AudioSender, MirrorSender, Session};
+use crate::media::{self, AudioConfig, AudioStream, CodecChoice, VideoConfig, VideoStream};
+use crate::proto::{AudioSender, MirrorSender, Session, Target};
 
 const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(100);
@@ -38,12 +38,12 @@ pub struct Options<'a> {
     pub video: Option<&'a VideoConfig>,
     pub audio: Option<&'a AudioConfig>,
     /// Also write the sent video to this file (Annex B).
-    pub h264: Option<&'a Path>,
+    pub dump: Option<&'a Path>,
 }
 
 #[derive(Default)]
 struct Stats {
-    encoder: &'static str,
+    encoder: String,
     video_frames: u64,
     video_bytes: u64,
     audio_frames: u64,
@@ -58,8 +58,9 @@ pub fn run(opts: &Options) -> Result<()> {
     install_signal_handlers();
     let target = connect::resolve(opts.receiver)?;
     println!("connecting to {} ({})", target.name, target.addr);
+    let video = opts.video.map(|v| video_config(v, &target)).transpose()?;
     let mut session = Session::connect(&target)?;
-    let s = match stream(&mut session, opts) {
+    let s = match stream(&mut session, opts, video.as_ref()) {
         Ok(s) => s,
         Err(e) => {
             session.abort();
@@ -69,7 +70,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let timing = session.timing_requests();
     session.teardown()?;
     let mut parts = Vec::new();
-    if opts.video.is_some() {
+    if video.is_some() {
         let kbps = if s.seconds > 0.0 {
             s.video_bytes as f64 * 8.0 / s.seconds / 1000.0
         } else {
@@ -95,9 +96,26 @@ pub fn run(opts: &Options) -> Result<()> {
     Ok(())
 }
 
-fn stream(session: &mut Session, opts: &Options) -> Result<Stats> {
+/// Video settings for this receiver: H.265 only if it announces support.
+fn video_config(cfg: &VideoConfig, target: &Target) -> Result<VideoConfig> {
+    let mut cfg = cfg.clone();
+    match (cfg.codec, target.supports_h265()) {
+        (CodecChoice::Auto, Some(true)) => {}
+        (CodecChoice::Auto, _) => cfg.codec = CodecChoice::H264,
+        (CodecChoice::H265, Some(false)) => {
+            bail!(
+                "{} does not accept H.265 (UxPlay: start it with -h265)",
+                target.name
+            )
+        }
+        _ => {}
+    }
+    Ok(cfg)
+}
+
+fn stream(session: &mut Session, opts: &Options, video: Option<&VideoConfig>) -> Result<Stats> {
     let peer = session.peer_addr()?.ip();
-    let mirror_ports = opts.video.map(|_| session.setup_mirror()).transpose()?;
+    let mirror_ports = video.map(|_| session.setup_mirror()).transpose()?;
     let audio_ports = match opts.audio {
         Some(_) => {
             let control = UdpSocket::bind(if peer.is_ipv4() {
@@ -112,9 +130,14 @@ fn stream(session: &mut Session, opts: &Options) -> Result<Stats> {
     };
     session.record()?;
 
-    let video = match (opts.video, mirror_ports) {
+    let video = match (video, mirror_ports) {
         (Some(cfg), Some(m)) => {
             let stream = VideoStream::start(cfg)?;
+            println!(
+                "video: {} ({})",
+                stream.codec().name(),
+                stream.encoder_name()
+            );
             let addr = SocketAddr::new(peer, m.data_port);
             let sender = MirrorSender::connect(
                 addr,
@@ -140,7 +163,7 @@ fn stream(session: &mut Session, opts: &Options) -> Result<Stats> {
         }
         _ => None,
     };
-    let mut file = match opts.h264 {
+    let mut file = match opts.dump {
         Some(p) => Some(BufWriter::new(
             File::create(p).with_context(|| format!("cannot create {}", p.display()))?,
         )),
@@ -154,26 +177,27 @@ fn stream(session: &mut Session, opts: &Options) -> Result<Stats> {
 
     std::thread::scope(|s| {
         let video_thread = video.map(|(mut stream, mut sender)| {
-            s.spawn(move || -> Result<(&'static str, u64, u64)> {
-                let (mut frames, mut avcc) = (0, Vec::new());
+            s.spawn(move || -> Result<(String, u64, u64)> {
+                let (mut frames, mut codec_data) = (0, Vec::new());
                 while !STOP.load(Ordering::Relaxed) {
                     let Some(f) = stream.next(POLL)? else {
                         continue;
                     };
                     if let Some(cd) = &f.codec_data {
-                        avcc.clone_from(cd);
+                        codec_data.clone_from(cd);
                     }
                     if sender.send(&f)? {
                         frames += 1;
                         if let Some(w) = &mut file {
-                            w.write_all(&media::annex_b(&avcc, &f)?)?;
+                            w.write_all(&media::annex_b(&codec_data, &f)?)?;
                         }
                     }
                 }
                 if let Some(w) = &mut file {
                     w.flush()?;
                 }
-                Ok((stream.encoder().element(), frames, sender.bytes()))
+                let encoder = format!("{} {}", stream.codec().name(), stream.encoder_name());
+                Ok((encoder, frames, sender.bytes()))
             })
         });
         let audio_thread = audio.map(|(mut stream, mut sender)| {

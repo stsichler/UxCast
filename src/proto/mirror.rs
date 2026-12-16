@@ -1,10 +1,12 @@
-//! Screen mirroring stream: H.264 over TCP to the receiver's mirror data port.
+//! Screen mirroring stream: H.264 or H.265 over TCP to the receiver's mirror
+//! data port.
 //!
 //! Each packet is a 128-byte header plus payload. Header (little-endian):
 //! payload size (u32), type (`00 00` frame, `00 10` keyframe, `01 00 16 01`
 //! codec packet), timestamp (u64, Q32.32 sender time without the NTP epoch
-//! shift). Codec packets carry the `avcC` record unencrypted and the picture
-//! size as f32 at 16/20, 40/44 and 56/60. Frame payloads (AVCC access units)
+//! shift). Codec packets carry the picture size as f32 at 16/20, 40/44 and
+//! 56/60 and, unencrypted, the `avcC` record (H.264) or an `hvc1` sample entry
+//! with `hvcC` (H.265). Frame payloads (access units with 4-byte NAL lengths)
 //! are encrypted with one continuous AES-128-CTR key stream; key and IV are
 //! SHA-512("AirPlayStreamKey" / "AirPlayStreamIV" ‖ decimal stream id ‖
 //! session key), first 16 bytes.
@@ -19,7 +21,7 @@ use ctr::cipher::{KeyIvInit, StreamCipher};
 use sha2::{Digest, Sha512};
 
 use crate::clock;
-use crate::media::VideoFrame;
+use crate::media::{Codec, VideoFrame, parameter_sets};
 
 type Aes128Ctr = ctr::Ctr128BE<Aes128>;
 
@@ -31,7 +33,8 @@ pub struct MirrorSender {
     cipher: Aes128Ctr,
     width: u32,
     height: u32,
-    avcc: Option<Vec<u8>>,
+    /// Payload of the codec packet.
+    codec_payload: Option<Vec<u8>>,
     started: bool,
     bytes: u64,
 }
@@ -54,7 +57,7 @@ impl MirrorSender {
             cipher: video_cipher(session_key, stream_connection_id),
             width,
             height,
-            avcc: None,
+            codec_payload: None,
             started: false,
             bytes: 0,
         })
@@ -69,19 +72,19 @@ impl MirrorSender {
     /// keyframe is preceded by a codec packet. Returns whether it was sent.
     pub fn send(&mut self, frame: &VideoFrame) -> Result<bool> {
         if let Some(cd) = &frame.codec_data {
-            self.avcc = Some(cd.clone());
+            self.codec_payload = Some(codec_payload(frame.codec, cd, self.width, self.height)?);
         }
         if !self.started && !frame.keyframe {
             return Ok(false);
         }
-        let Some(avcc) = &self.avcc else {
+        let Some(codec) = &self.codec_payload else {
             bail!("video frame before codec data")
         };
         let ts = clock::q32(frame.time);
-        let mut out = Vec::with_capacity(2 * HEADER + avcc.len() + frame.data.len());
+        let mut out = Vec::with_capacity(2 * HEADER + codec.len() + frame.data.len());
         if frame.keyframe {
-            out.extend_from_slice(&codec_header(avcc.len(), ts, self.width, self.height));
-            out.extend_from_slice(avcc);
+            out.extend_from_slice(&codec_header(codec.len(), ts, self.width, self.height));
+            out.extend_from_slice(codec);
         }
         let mut payload = frame.data.clone();
         self.cipher.apply_keystream(&mut payload);
@@ -94,6 +97,52 @@ impl MirrorSender {
         self.started = true;
         Ok(true)
     }
+}
+
+/// Codec packet payload: the `avcC` record as is, or for H.265 an ISO
+/// `hvc1` sample entry around the `hvcC` record. UxPlay reads the latter at
+/// fixed offsets: `hvc1` at 4, then the VPS, SPS and PPS arrays from 0x75,
+/// one NAL unit each, shorter than 256 bytes.
+fn codec_payload(codec: Codec, record: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
+    if codec == Codec::H264 {
+        return Ok(record.to_vec());
+    }
+    let sets = parameter_sets(codec, record)?;
+    let types: Vec<u8> = sets.iter().map(|s| codec.nal_type(s[0])).collect();
+    if types != [32, 33, 34] {
+        bail!("hvcC record must hold one VPS, SPS and PPS, has NAL types {types:?}");
+    }
+    let mut hvcc = record[..22].to_vec();
+    hvcc.push(3);
+    for (ps, t) in sets.iter().zip(types) {
+        if ps.len() > 255 {
+            bail!(
+                "H.265 parameter set too long for UxPlay ({} bytes)",
+                ps.len()
+            );
+        }
+        hvcc.extend_from_slice(&[0x80 | t, 0, 1, 0, ps.len() as u8]);
+        hvcc.extend_from_slice(ps);
+    }
+    let mut e = Vec::with_capacity(94 + hvcc.len());
+    e.extend_from_slice(&((94 + hvcc.len()) as u32).to_be_bytes());
+    e.extend_from_slice(b"hvc1");
+    e.extend_from_slice(&[0; 6]); // reserved
+    e.extend_from_slice(&1u16.to_be_bytes()); // data reference index
+    e.extend_from_slice(&[0; 16]); // pre-defined, reserved
+    e.extend_from_slice(&(width as u16).to_be_bytes());
+    e.extend_from_slice(&(height as u16).to_be_bytes());
+    e.extend_from_slice(&0x0048_0000u32.to_be_bytes()); // 72 dpi
+    e.extend_from_slice(&0x0048_0000u32.to_be_bytes());
+    e.extend_from_slice(&[0; 4]); // reserved
+    e.extend_from_slice(&1u16.to_be_bytes()); // frame count
+    e.extend_from_slice(&[0; 32]); // compressor name
+    e.extend_from_slice(&0x18u16.to_be_bytes()); // depth
+    e.extend_from_slice(&(-1i16).to_be_bytes());
+    e.extend_from_slice(&((8 + hvcc.len()) as u32).to_be_bytes());
+    e.extend_from_slice(b"hvcC");
+    e.extend_from_slice(&hvcc);
+    Ok(e)
 }
 
 fn video_cipher(session_key: &[u8; 16], id: u64) -> Aes128Ctr {
@@ -192,6 +241,7 @@ mod tests {
             1, 0x64, 0, 0x1f, 0xff, 0xe1, 0, 2, 0x67, 0x64, 1, 0, 1, 0x68,
         ];
         let frame = |key: bool, cd: bool| VideoFrame {
+            codec: Codec::H264,
             data: vec![0, 0, 0, 2, if key { 0x65 } else { 0x41 }, 0xaa],
             time: Duration::from_millis(1500),
             keyframe: key,
@@ -219,5 +269,30 @@ mod tests {
         let mut payloads = [&all[k + HEADER..k + HEADER + 6], &all[f + HEADER..]].concat();
         video_cipher(&key, 42).apply_keystream(&mut payloads);
         assert_eq!(payloads, [0, 0, 0, 2, 0x65, 0xaa, 0, 0, 0, 2, 0x41, 0xaa]);
+    }
+
+    /// Parse like UxPlay (raop_rtp_mirror.c, codec packet with `hvc1`).
+    #[test]
+    fn hvc1_sample_entry_as_uxplay_reads_it() {
+        let hvcc = crate::media::video::tests::hvcc();
+        let p = codec_payload(Codec::H265, &hvcc, 640, 360).unwrap();
+        assert_eq!(&p[4..8], b"hvc1");
+        assert_eq!(
+            u32::from_be_bytes(p[..4].try_into().unwrap()) as usize,
+            p.len()
+        );
+        assert_eq!(&p[90..94], b"hvcC");
+        let sets = parameter_sets(Codec::H265, &hvcc).unwrap();
+        let mut at = 0x75;
+        for (start, ps) in [[0xa0, 0, 1, 0], [0xa1, 0, 1, 0], [0xa2, 0, 1, 0]]
+            .iter()
+            .zip(sets)
+        {
+            assert_eq!(&p[at..at + 4], start);
+            let len = u16::from_be_bytes([p[at + 3], p[at + 4]]) as usize;
+            assert_eq!(&p[at + 5..at + 5 + len], ps);
+            at += 5 + len;
+        }
+        assert_eq!(at, p.len());
     }
 }

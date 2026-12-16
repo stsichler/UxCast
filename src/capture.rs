@@ -17,12 +17,12 @@ pub fn run(
     seconds: f64,
     video: Option<&VideoConfig>,
     audio: Option<&AudioConfig>,
-    h264: Option<&Path>,
+    dump: Option<&Path>,
 ) -> Result<()> {
     media::init()?;
     let run_time = Duration::from_secs_f64(seconds.max(0.0));
     std::thread::scope(|s| {
-        let v = video.map(|cfg| s.spawn(move || capture_video(cfg, run_time, h264)));
+        let v = video.map(|cfg| s.spawn(move || capture_video(cfg, run_time, dump)));
         let a = audio.map(|cfg| s.spawn(move || capture_audio(cfg, run_time)));
         let v = v
             .map(|h| h.join().expect("video thread panicked"))
@@ -40,16 +40,16 @@ pub fn run(
     })
 }
 
-fn capture_video(cfg: &VideoConfig, run_time: Duration, h264: Option<&Path>) -> Result<String> {
+fn capture_video(cfg: &VideoConfig, run_time: Duration, dump: Option<&Path>) -> Result<String> {
     let mut stream = VideoStream::start(cfg)?;
     let deadline = Instant::now() + run_time;
-    let mut file = match h264 {
+    let mut file = match dump {
         Some(p) => Some(BufWriter::new(
             File::create(p).with_context(|| format!("cannot create {}", p.display()))?,
         )),
         None => None,
     };
-    let mut avcc = Vec::new();
+    let mut codec_data = Vec::new();
     let (mut frames, mut keyframes, mut bytes) = (0u64, 0u64, 0usize);
     let (mut first, mut last, mut max_gap) = (None, Duration::ZERO, Duration::ZERO);
     let (mut last_key, mut key_min, mut key_max) = (None::<u64>, u64::MAX, 0);
@@ -58,10 +58,10 @@ fn capture_video(cfg: &VideoConfig, run_time: Duration, h264: Option<&Path>) -> 
             continue;
         };
         if let Some(cd) = &f.codec_data {
-            avcc.clone_from(cd);
+            codec_data.clone_from(cd);
         }
         if let Some(w) = &mut file {
-            w.write_all(&media::annex_b(&avcc, &f)?)?;
+            w.write_all(&media::annex_b(&codec_data, &f)?)?;
         }
         match first {
             None => first = Some(f.time),
@@ -99,9 +99,10 @@ fn capture_video(cfg: &VideoConfig, run_time: Duration, h264: Option<&Path>) -> 
         (a, b) => format!("{a}-{b}"),
     };
     Ok(format!(
-        "video: {} {}x{}, {frames} frames in {span:.1} s ({fps:.1} fps), {keyframes} keyframes \
+        "video: {} {} {}x{}, {frames} frames in {span:.1} s ({fps:.1} fps), {keyframes} keyframes \
          (every {interval} frames), {kbps:.0} kbit/s, max gap {} ms",
-        stream.encoder().element(),
+        stream.codec().name(),
+        stream.encoder_name(),
         cfg.width,
         cfg.height,
         max_gap.as_millis()

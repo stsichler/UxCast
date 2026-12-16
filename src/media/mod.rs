@@ -6,10 +6,13 @@
 
 pub mod alac;
 mod audio;
-mod video;
+pub mod video;
 
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
-pub use video::{Encoder, VideoConfig, VideoFrame, VideoSource, VideoStream, annex_b};
+pub use video::{
+    Codec, CodecChoice, Encoder, VideoConfig, VideoFrame, VideoSource, VideoStream, annex_b,
+    parameter_sets,
+};
 
 use std::time::Duration;
 

@@ -18,6 +18,7 @@ pub fn resolve(spec: Option<&str>) -> Result<Target> {
             name: addr.to_string(),
             addr,
             public_key: None,
+            features: None,
         });
     }
     let found = discovery::scan(SCAN_TIME)?;
@@ -62,6 +63,7 @@ fn target(r: &Receiver) -> Result<Target> {
         name: r.name.clone(),
         addr: SocketAddr::new(*ip, port),
         public_key,
+        features: r.features,
     })
 }
 
