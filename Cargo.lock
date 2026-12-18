@@ -1344,6 +1344,7 @@ dependencies = [
  "clap",
  "ctr",
  "ed25519-dalek",
+ "futures-util",
  "getrandom",
  "gstreamer",
  "gstreamer-allocators",

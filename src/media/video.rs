@@ -356,7 +356,7 @@ impl VideoFrame {
 pub struct VideoStream {
     pipeline: Pipeline,
     /// Wayland screen cast; dropped after the pipeline.
-    _cast: Option<ScreenCast>,
+    cast: Option<ScreenCast>,
     codec: Codec,
     encoder: Encoder,
     sps: SpsCache,
@@ -397,7 +397,7 @@ impl VideoStream {
                     let pipeline = cfg.pipeline(&src, path, repeat, codec, encoder);
                     match Self::try_start(&pipeline, codec, encoder) {
                         Ok(mut s) => {
-                            s._cast = cast.take();
+                            s.cast = cast.take();
                             return Ok(s);
                         }
                         Err(e) => eprintln!("warning: {warning}: {e:#}"),
@@ -407,7 +407,7 @@ impl VideoStream {
             let pipeline = cfg.pipeline(&src, Path::Cpu, repeat, codec, encoder);
             match Self::try_start(&pipeline, codec, encoder) {
                 Ok(mut s) => {
-                    s._cast = cast.take();
+                    s.cast = cast.take();
                     return Ok(s);
                 }
                 Err(e) if several => {
@@ -427,7 +427,7 @@ impl VideoStream {
         let pipeline = Pipeline::start(description)?;
         let mut s = Self {
             pipeline,
-            _cast: None,
+            cast: None,
             codec,
             encoder,
             sps: SpsCache::default(),
@@ -446,6 +446,12 @@ impl VideoStream {
         }
         s.pending = true;
         Ok(s)
+    }
+
+    /// Whether the desktop has ended the screen cast (Wayland); the last
+    /// picture would be repeated forever.
+    pub fn closed(&self) -> bool {
+        self.cast.as_ref().is_some_and(ScreenCast::closed)
     }
 
     /// The codec in use.

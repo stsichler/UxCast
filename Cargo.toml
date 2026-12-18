@@ -12,6 +12,7 @@ ashpd = { version = "0.14", default-features = false, features = ["async-io", "s
 clap = { version = "4.6.10", features = ["derive"] }
 ctr = "0.10"
 ed25519-dalek = "3"
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 gstreamer = "0.25"
 gstreamer-allocators = { version = "0.25", features = ["v1_16"] }

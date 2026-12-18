@@ -193,6 +193,10 @@ fn stream(session: &mut Session, opts: &Options, video: Option<&VideoConfig>) ->
             s.spawn(move || -> Result<(String, u64, u64)> {
                 let (mut frames, mut codec_data) = (0, Vec::new());
                 while !STOP.load(Ordering::Relaxed) {
+                    if stream.closed() {
+                        println!("screen sharing was stopped on the desktop");
+                        break;
+                    }
                     let Some(f) = stream.next(POLL)? else {
                         continue;
                     };

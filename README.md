@@ -16,7 +16,8 @@ upstream UxPlay).
 - Video: H.264, or H.265 if the receiver accepts it (UxPlay `-h265`) and a
   hardware encoder works. Encoders: NVIDIA NVENC, VA-API (Intel, AMD),
   x264, OpenH264.
-- Ends cleanly when the receiver disappears.
+- Ends cleanly when the receiver disappears or you stop screen sharing in the
+  desktop's panel (Wayland).
 
 ## Requirements
 

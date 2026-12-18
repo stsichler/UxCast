@@ -7,11 +7,14 @@
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, Session};
 use ashpd::zbus::block_on;
+use futures_util::StreamExt;
 
 /// Screen-sized buffers to ask the compositor for. By default it allocates
 /// 16 (over 400 MB on a high-resolution laptop screen).
@@ -21,7 +24,8 @@ const BUFFERS: u32 = 4;
 pub struct ScreenCast {
     fd: OwnedFd,
     node: u32,
-    _session: Session<Screencast>,
+    closed: Arc<AtomicBool>,
+    _session: Arc<Session<Screencast>>,
     _proxy: Screencast,
 }
 
@@ -30,6 +34,12 @@ impl ScreenCast {
     /// unless a stored token is still valid).
     pub fn open() -> Result<Self> {
         block_on(open()).context("screen sharing via the desktop portal failed")
+    }
+
+    /// Whether the desktop has ended the cast, e.g. because the user stopped
+    /// it in the panel. No new frames arrive then, and no error either.
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     /// Pipeline source reading this cast at up to `fps` frames per second.
@@ -54,11 +64,31 @@ impl ScreenCast {
     }
 }
 
+/// Set the returned flag when the desktop closes the session.
+fn watch(session: Arc<Session<Screencast>>) -> Arc<AtomicBool> {
+    let closed = Arc::new(AtomicBool::new(false));
+    let flag = closed.clone();
+    std::thread::spawn(move || {
+        let wait = async {
+            let mut signal = std::pin::pin!(session.receive_closed().await?);
+            // `None`: the connection to the desktop is gone
+            signal.next().await;
+            anyhow::Ok(())
+        };
+        match block_on(wait) {
+            Ok(()) => flag.store(true, Ordering::Relaxed),
+            Err(e) => eprintln!("warning: cannot notice the end of screen sharing: {e:#}"),
+        }
+    });
+    closed
+}
+
 async fn open() -> Result<ScreenCast> {
     let proxy = Screencast::new()
         .await
         .context("no ScreenCast portal (is xdg-desktop-portal running?)")?;
-    let session = proxy.create_session(Default::default()).await?;
+    let session = Arc::new(proxy.create_session(Default::default()).await?);
+    let closed = watch(session.clone());
     let cursor = if proxy
         .available_cursor_modes()
         .await?
@@ -98,6 +128,7 @@ async fn open() -> Result<ScreenCast> {
     Ok(ScreenCast {
         fd,
         node,
+        closed,
         _session: session,
         _proxy: proxy,
     })
