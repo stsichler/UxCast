@@ -107,5 +107,8 @@ something gets in your way, please open an issue.
 
 [GPL-3.0-or-later](LICENSE)
 
+The panel icon is based on `screen-shared-symbolic` from the Adwaita icon theme
+by the [GNOME Project](https://www.gnome.org).
+
 UxCast is not affiliated with or endorsed by Apple. AirPlay and Apple TV are
 trademarks of Apple Inc.

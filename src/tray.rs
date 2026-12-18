@@ -132,7 +132,9 @@ impl Item {
 }
 
 /// The usual sign for casting (a screen with radio waves), white on the orange
-/// GNOME uses for screen sharing; visible on light and dark panels.
+/// GNOME uses for screen sharing; visible on light and dark panels. Based on
+/// `screen-shared-symbolic` from the Adwaita icon theme by the GNOME Project
+/// (LGPL-3.0 or CC-BY-SA), <https://www.gnome.org>.
 fn icon(size: i32) -> Pixmap {
     const ORANGE: [u8; 3] = [0xff, 0x78, 0x00];
     const SAMPLES: i32 = 4;
