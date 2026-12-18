@@ -48,7 +48,8 @@ Options (size, frame rate, bit rate, codec, encoder, sources): `uxcast cast --he
 - No password or PIN pairing, no FairPlay.
 - Sound is sent uncompressed (ALAC verbatim, about 1.4 Mbit/s).
 - Raspberry Pi 4: UxPlay cannot decode H.265 there in hardware; leave
-  `-h265` off.
+  `-h265` off. Start UxPlay with `-srgb no`, otherwise 1080p plays at a
+  few frames per second.
 - VA-API on GNOME/Wayland adds about 85 ms latency (x264: about 16 ms).
 
 ## License

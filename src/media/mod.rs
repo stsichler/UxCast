@@ -6,6 +6,7 @@
 
 pub mod alac;
 mod audio;
+mod h264;
 mod portal;
 pub mod video;
 

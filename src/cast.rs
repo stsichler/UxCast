@@ -16,6 +16,7 @@ use crate::proto::{AudioSender, MirrorSender, Session, Target};
 
 const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(100);
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -30,6 +31,18 @@ fn install_signal_handlers() {
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
     }
+}
+
+/// End the process if stopping takes longer than [`STOP_TIMEOUT`], e.g.
+/// because a GStreamer element hangs. The receiver notices the closed
+/// connections.
+fn exit_if_stuck() {
+    std::thread::spawn(|| {
+        std::thread::sleep(STOP_TIMEOUT);
+        eprintln!("Error: stopping takes too long (capture or encoder hangs), giving up");
+        // SAFETY: ends the process at once; exit handlers might hang, too
+        unsafe { libc::_exit(1) }
+    });
 }
 
 pub struct Options<'a> {
@@ -230,6 +243,7 @@ fn stream(session: &mut Session, opts: &Options, video: Option<&VideoConfig>) ->
             }
         }
         STOP.store(true, Ordering::Relaxed);
+        exit_if_stuck();
         let mut stats = Stats {
             seconds: start.elapsed().as_secs_f64(),
             ..Default::default()

@@ -28,20 +28,21 @@ impl ScreenCast {
         block_on(open()).context("screen sharing via the desktop portal failed")
     }
 
-    /// Pipeline source reading this cast at about `fps` frames per second.
-    /// The compositor sends frames only when the screen changes;
-    /// `keepalive-time` repeats the last one, `videorate` drops extra ones
-    /// (without holding frames back, unlike its default mode). PipeWire
-    /// reports a bogus pixel aspect ratio (1/2147483647), which would distort
-    /// scaling.
+    /// Pipeline source reading this cast at up to `fps` frames per second.
+    /// The compositor sends frames only when the screen changes; the caller
+    /// has to repeat the last one. (Not with `keepalive-time`: pipewiresrc
+    /// 1.6 can then deadlock when two threads release buffers.) `videorate`
+    /// drops extra frames (without holding frames back, unlike its default
+    /// mode). PipeWire reports a bogus pixel aspect ratio (1/2147483647),
+    /// which would distort scaling, and a variable frame rate, which made
+    /// encoders write odd timing (e.g. 240 fps) that UxPlay could not play.
     pub fn source(&self, fps: u32) -> String {
         format!(
-            "pipewiresrc fd={} path={} do-timestamp=true keepalive-time={} \
-             ! video/x-raw ! capssetter caps=video/x-raw,pixel-aspect-ratio=1/1 \
-             ! videorate drop-only=true max-rate={fps}",
+            "pipewiresrc fd={} path={} do-timestamp=true \
+             ! video/x-raw ! videorate drop-only=true max-rate={fps} \
+             ! capssetter caps=video/x-raw,pixel-aspect-ratio=1/1,framerate={fps}/1",
             self.fd.as_raw_fd(),
             self.node,
-            1000 / fps.max(1)
         )
     }
 }

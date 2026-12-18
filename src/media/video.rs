@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use gstreamer as gst;
 
+use super::h264;
 use super::portal::{self, ScreenCast};
 use super::{Pipeline, element_exists};
 
@@ -216,12 +217,23 @@ impl VideoConfig {
         })
     }
 
-    fn pipeline(&self, src: &str, codec: Codec, encoder: Encoder) -> String {
+    /// `repeat`: the source sends frames only on changes; repeat the last one
+    /// to keep the frame rate.
+    fn pipeline(&self, src: &str, repeat: bool, codec: Codec, encoder: Encoder) -> String {
+        // after scaling: holds a small copy instead of the source's buffer
+        let repeat = if repeat {
+            format!(
+                "! imagefreeze is-live=true allow-replace=true ! video/x-raw,framerate={}/1 ",
+                self.fps
+            )
+        } else {
+            String::new()
+        };
         // the leaky queue drops raw frames when the encoder falls behind;
         // encoded frames are never dropped (that would break the stream)
         format!(
             "{src} ! queue leaky=downstream max-size-buffers=2 max-size-bytes=0 max-size-time=0 \
-             ! {} ! {} ! {} ! appsink name=sink sync=false max-buffers=8 drop=false",
+             ! {} {repeat}! {} ! {} ! appsink name=sink sync=false max-buffers=8 drop=false",
             scale(self.width, self.height, encoder.input_caps()),
             encoder.pipeline_part(codec, self),
             codec.parser()
@@ -314,7 +326,8 @@ impl VideoStream {
         let several = candidates.len() > 1;
         let mut error = None;
         for (codec, encoder) in candidates {
-            match Self::try_start(&cfg.pipeline(&src, codec, encoder), codec, encoder) {
+            let pipeline = cfg.pipeline(&src, cast.is_some(), codec, encoder);
+            match Self::try_start(&pipeline, codec, encoder) {
                 Ok(mut s) => {
                     s._cast = cast.take();
                     return Ok(s);
@@ -373,6 +386,10 @@ impl VideoStream {
             .and_then(|s| s.get::<gst::Buffer>("codec_data").ok())
             .map(|b| b.map_readable().map(|m| m.to_vec()))
             .transpose()?;
+        let caps_codec_data = caps_codec_data
+            .map(|cd| fix_codec_data(self.codec, cd))
+            .transpose()
+            .context("invalid codec data")?;
         let mut codec_data = None;
         if let Some(cd) = caps_codec_data
             && self.codec_data.as_ref() != Some(&cd)
@@ -385,7 +402,7 @@ impl VideoStream {
             bail!("{} stream without codec data", self.codec.name());
         }
         let buffer = sample.buffer().context("video sample without buffer")?;
-        let data = strip_aud(self.codec, &buffer.map_readable()?)?;
+        let data = clean_au(self.codec, &buffer.map_readable()?)?;
         let time = self
             .pipeline
             .clock_time(&sample)
@@ -412,8 +429,9 @@ fn nal_units(au: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-/// Check an access unit (4-byte lengths) and drop access unit delimiters.
-fn strip_aud(codec: Codec, au: &[u8]) -> Result<Vec<u8>> {
+/// Check an access unit (4-byte lengths), drop access unit delimiters and
+/// fix H.264 SPS (see [`h264`]).
+fn clean_au(codec: Codec, au: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(au.len());
     let mut rest = au;
     while !rest.is_empty() {
@@ -424,11 +442,42 @@ fn strip_aud(codec: Codec, au: &[u8]) -> Result<Vec<u8>> {
         let Some(nal) = rest.get(4..4 + n).filter(|n| !n.is_empty()) else {
             bail!("bad NAL unit length {n}");
         };
-        if codec.nal_type(nal[0]) != codec.aud() {
+        let fixed = match codec {
+            Codec::H264 if codec.nal_type(nal[0]) == h264::SPS => h264::fix_sps(nal)?,
+            _ => None,
+        };
+        if let Some(sps) = fixed {
+            out.extend_from_slice(&(sps.len() as u32).to_be_bytes());
+            out.extend_from_slice(&sps);
+        } else if codec.nal_type(nal[0]) != codec.aud() {
             out.extend_from_slice(&rest[..4 + n]);
         }
         rest = &rest[4 + n..];
     }
+    Ok(out)
+}
+
+/// The `avcC` record with each SPS fixed (see [`h264`]); other records as is.
+fn fix_codec_data(codec: Codec, record: Vec<u8>) -> Result<Vec<u8>> {
+    if codec != Codec::H264 {
+        return Ok(record);
+    }
+    parameter_sets(codec, &record)?; // checks the layout
+    let mut reader = Reader {
+        data: &record,
+        pos: 5,
+    };
+    let count_byte = reader.u8()?;
+    let mut out = record[..6].to_vec();
+    for _ in 0..count_byte & 0x1f {
+        let len = reader.u16()?;
+        let sps = reader.bytes(len)?;
+        let sps = h264::fix_sps(sps)?.unwrap_or_else(|| sps.to_vec());
+        let len = u16::try_from(sps.len()).context("SPS too long")?;
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&sps);
+    }
+    out.extend_from_slice(&record[reader.pos..]);
     Ok(out)
 }
 
@@ -534,18 +583,18 @@ pub mod tests {
 
     #[test]
     fn strip_aud_removes_delimiters_only() {
-        let input = au(&[&[0x09, 0xf0], &[0x67, 1, 2], &[0x65, 3, 4, 5]]);
+        let input = au(&[&[0x09, 0xf0], &[0x68, 1, 2], &[0x65, 3, 4, 5]]);
         assert_eq!(
-            strip_aud(Codec::H264, &input).unwrap(),
-            au(&[&[0x67, 1, 2], &[0x65, 3, 4, 5]])
+            clean_au(Codec::H264, &input).unwrap(),
+            au(&[&[0x68, 1, 2], &[0x65, 3, 4, 5]])
         );
     }
 
     #[test]
     fn strip_aud_rejects_bad_lengths() {
-        assert!(strip_aud(Codec::H264, &[0, 0, 0, 5, 0x65, 1]).is_err());
-        assert!(strip_aud(Codec::H264, &[0, 0, 0]).is_err());
-        assert!(strip_aud(Codec::H264, &[0, 0, 0, 0]).is_err());
+        assert!(clean_au(Codec::H264, &[0, 0, 0, 5, 0x65, 1]).is_err());
+        assert!(clean_au(Codec::H264, &[0, 0, 0]).is_err());
+        assert!(clean_au(Codec::H264, &[0, 0, 0, 0]).is_err());
     }
 
     #[test]
@@ -561,6 +610,51 @@ pub mod tests {
         let mut two_byte_lengths = avcc;
         two_byte_lengths[4] = 0xfd;
         assert!(parameter_sets(Codec::H264, &two_byte_lengths).is_err());
+    }
+
+    /// SPS with `pic_struct_present_flag` set (see `h264` tests) and the
+    /// same SPS fixed.
+    fn sps_pair() -> (Vec<u8>, Vec<u8>) {
+        let sps: Vec<u8> = (0..64)
+            .step_by(2)
+            .map(|i| {
+                u8::from_str_radix(
+                    &"27640028ac72201e0089f97ff0001000110000030001000003003c9da08042e0"[i..i + 2],
+                    16,
+                )
+                .unwrap()
+            })
+            .collect();
+        let fixed = h264::fix_sps(&sps).unwrap().unwrap();
+        (sps, fixed)
+    }
+
+    #[test]
+    fn clean_au_fixes_sps() {
+        let (sps, fixed) = sps_pair();
+        let input = au(&[&sps, &[0x28, 0xee], &[0x65, 1, 2]]);
+        assert_eq!(
+            clean_au(Codec::H264, &input).unwrap(),
+            au(&[&fixed, &[0x28, 0xee], &[0x65, 1, 2]])
+        );
+    }
+
+    #[test]
+    fn avcc_sps_fixed() {
+        let (sps, fixed) = sps_pair();
+        let record = |sps: &[u8]| {
+            let mut r = vec![1, 0x64, 0, 0x28, 0xff, 0xe1];
+            r.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+            r.extend_from_slice(sps);
+            r.extend_from_slice(&[1, 0, 2, 0x28, 0xee, 0xfd, 0xf8, 0xf8, 0]);
+            r
+        };
+        assert_eq!(
+            fix_codec_data(Codec::H264, record(&sps)).unwrap(),
+            record(&fixed)
+        );
+        let hvcc = hvcc();
+        assert_eq!(fix_codec_data(Codec::H265, hvcc.clone()).unwrap(), hvcc);
     }
 
     // from h265parse after nvcudah265enc (640x360): VPS 23, SPS 49, PPS 9 bytes
@@ -593,7 +687,7 @@ pub mod tests {
         // AUD is type 35: header byte 0x46
         let input = au(&[&[0x46, 0x01, 0x50], &[0x26, 0x01, 0xaa]]);
         assert_eq!(
-            strip_aud(Codec::H265, &input).unwrap(),
+            clean_au(Codec::H265, &input).unwrap(),
             au(&[&[0x26, 0x01, 0xaa]])
         );
     }
@@ -659,6 +753,35 @@ pub mod tests {
         );
     }
 
+    /// A source that sends 4 frames per second, like a Wayland screen with
+    /// few changes, still gives 30.
+    #[test]
+    fn repeats_frames_of_a_slow_source() {
+        let cfg = VideoConfig {
+            width: 320,
+            height: 180,
+            ..Default::default()
+        };
+        let src = "videotestsrc is-live=true ! video/x-raw,width=640,height=400,framerate=4/1 \
+                   ! capssetter caps=video/x-raw,framerate=30/1";
+        let pipeline = cfg.pipeline(src, true, Codec::H264, Encoder::X264);
+        let mut s = VideoStream::try_start(&pipeline, Codec::H264, Encoder::X264).unwrap();
+        let times: Vec<Duration> = (0..46)
+            .map(|_| {
+                let frame = s.next(Duration::from_secs(1)).unwrap();
+                frame.expect("frame within 1 s").time
+            })
+            .collect();
+        let span = times[45] - times[0];
+        assert!(
+            (1400..1600).contains(&span.as_millis()),
+            "45 frames at 30 fps, got {span:?}"
+        );
+        assert!(times.windows(2).all(|t| t[1] > t[0]), "timestamps increase");
+        let age = crate::clock::now().as_secs_f64() - times[45].as_secs_f64();
+        assert!((0.0..0.5).contains(&age), "last frame is {age} s old");
+    }
+
     fn check_stream(codec: Codec, encoder: Encoder) {
         super::super::init().unwrap();
         let element = encoder.element(codec).unwrap();
@@ -690,6 +813,14 @@ pub mod tests {
             );
         }
         assert!(frames[0].keyframe && frames[0].codec_data.is_some());
+        if codec == Codec::H264 {
+            let record = frames[0].codec_data.as_ref().unwrap();
+            for ps in parameter_sets(codec, record).unwrap() {
+                if codec.nal_type(ps[0]) == h264::SPS {
+                    assert_eq!(h264::fix_sps(ps).unwrap(), None);
+                }
+            }
+        }
         if codec == Codec::H265 {
             let profile = frames[0].codec_data.as_ref().unwrap()[1] & 0x1f;
             assert_eq!(profile, 1, "H.265 Main profile");
