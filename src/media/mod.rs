@@ -76,10 +76,8 @@ const IMPORT: &str = "import";
 fn use_lasting_memory(buffer: &mut gst::BufferRef) {
     for i in 0..buffer.n_memory() {
         let memory = buffer.peek_memory(i);
-        if let Some(parent) = memory.parent()
-            && parent.offset() == memory.offset()
-            && parent.size() >= memory.size()
-        {
+        let same = |p: &&gst::MemoryRef| p.offset() == memory.offset() && p.size() >= memory.size();
+        if let Some(parent) = memory.parent().filter(same) {
             // SAFETY: a valid memory object; this takes a new reference
             let parent: gst::Memory = unsafe { from_glib_none(parent.as_ptr()) };
             buffer.replace_memory(i, parent);
@@ -87,19 +85,32 @@ fn use_lasting_memory(buffer: &mut gst::BufferRef) {
     }
 }
 
+/// Answer allocation queries at `pad` with `offer`, which returns `None` if it
+/// has nothing to offer.
+fn answer_allocation(
+    pad: &gst::Pad,
+    offer: impl Fn(&mut gst::query::Allocation) -> Option<()> + Send + Sync + 'static,
+) {
+    pad.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM, move |_, info| {
+        let offered = match info.query_mut().map(|q| q.view_mut()) {
+            Some(gst::QueryViewMut::Allocation(q)) => offer(q),
+            _ => None,
+        };
+        match offered {
+            Some(()) => gst::PadProbeReturn::Handled,
+            None => gst::PadProbeReturn::Ok,
+        }
+    });
+}
+
 /// Let the elements before `pad` write into shared memory.
 fn offer_shared_pool(pad: &gst::Pad) {
-    pad.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM, |_, info| {
-        if let Some(query) = info.query_mut()
-            && let gst::QueryViewMut::Allocation(q) = query.view_mut()
-            && let Some(layout) = q.get().0.and_then(shared_pool::Layout::new)
-        {
-            let pool = shared_pool::SharedPool::default();
-            q.add_allocation_pool(Some(&pool), layout.size as u32, 4, 0);
-            q.add_allocation_meta::<gst_video::VideoMeta>(None);
-            return gst::PadProbeReturn::Handled;
-        }
-        gst::PadProbeReturn::Ok
+    answer_allocation(pad, |q| {
+        let layout = q.get().0.and_then(shared_pool::Layout::new)?;
+        let pool = shared_pool::SharedPool::default();
+        q.add_allocation_pool(Some(&pool), layout.size as u32, 4, 0);
+        q.add_allocation_meta::<gst_video::VideoMeta>(None);
+        Some(())
     });
 }
 
@@ -107,19 +118,11 @@ fn offer_shared_pool(pad: &gst::Pad) {
 /// no buffer pool; with GStreamer 1.28 and a VA encoder each frame (3 MB for
 /// 1080p) was allocated anew.
 fn offer_buffer_pool(pad: &gst::Pad) {
-    pad.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM, |_, info| {
-        if let Some(query) = info.query_mut()
-            && let gst::QueryViewMut::Allocation(q) = query.view_mut()
-            && let Some(video) = q
-                .get()
-                .0
-                .and_then(|caps| gst_video::VideoInfo::from_caps(caps).ok())
-        {
-            let pool = gst_video::VideoBufferPool::new();
-            q.add_allocation_pool(Some(&pool), video.size() as u32, 4, 0);
-            return gst::PadProbeReturn::Handled;
-        }
-        gst::PadProbeReturn::Ok
+    answer_allocation(pad, |q| {
+        let video = gst_video::VideoInfo::from_caps(q.get().0?).ok()?;
+        let pool = gst_video::VideoBufferPool::new();
+        q.add_allocation_pool(Some(&pool), video.size() as u32, 4, 0);
+        Some(())
     });
 }
 

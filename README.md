@@ -2,7 +2,7 @@
 
 # UxCast
 
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Linux-lightgrey.svg) ![Rust 1.96+](https://img.shields.io/badge/Rust-1.96%2B-blue.svg) ![Made with AI](https://img.shields.io/badge/Made%20with-AI-orange.svg)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Linux-lightgrey.svg) ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-blue.svg) ![Made with AI](https://img.shields.io/badge/Made%20with-AI-orange.svg)
 
 **Mirror your Linux desktop – picture and sound – to another Linux machine**,
 e.g. a Raspberry Pi on a TV. The receiver is
@@ -52,10 +52,12 @@ second, and leave `-h265` off.
 
 ## Requirements
 
-- GStreamer 1.24 or newer with the base, good, bad and ugly plugins.
+- GStreamer 1.22 or newer with the base, good, bad and ugly plugins.
 - On Wayland: PipeWire with its GStreamer plugin, and `xdg-desktop-portal` with
   a backend for your desktop that supports ScreenCast.
-- With VA-API: access to `/dev/udmabuf`, if possible; saves memory traffic.
+- Optional: a GPU that encodes video with NVENC or VA-API. Without one the CPU
+  does it (x264 or OpenH264).
+- Optional, for VA-API: access to `/dev/udmabuf`; saves memory traffic.
 
 On Debian and Ubuntu:
 
@@ -65,9 +67,10 @@ sudo apt install gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-pipewire
 
 ## Build
 
-Needs Rust 1.96 or newer, a C linker, `pkg-config` and the GStreamer
-development files (Debian and Ubuntu: `build-essential pkg-config
-libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`).
+Needs Rust 1.85 or newer (Ubuntu 24.04: `rustc-1.85`, `cargo-1.85`), a C
+linker, `pkg-config` and the GStreamer development files (Debian and Ubuntu:
+`build-essential pkg-config libgstreamer1.0-dev
+libgstreamer-plugins-base1.0-dev`).
 
 ```sh
 cargo build --release    # creates target/release/uxcast

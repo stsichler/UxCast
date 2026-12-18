@@ -2,7 +2,7 @@
 name = "uxcast"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.85"
 description = "Mirror the Linux desktop (picture and sound) to a UxPlay receiver"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/stsichler/UxCast"
@@ -12,22 +12,22 @@ categories = ["command-line-utilities", "multimedia::video"]
 
 [dependencies]
 aes = "0.9"
-anyhow = "1.0.105"
-ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
-clap = { version = "4.6.10", features = ["derive", "wrap_help"] }
+anyhow = "1"
+ashpd = { version = "0.12", default-features = false, features = ["async-std"] }
+clap = { version = "4.5", features = ["derive", "wrap_help"] }
 ctr = "0.10"
 ed25519-dalek = "3"
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
-gstreamer = "0.25"
-gstreamer-allocators = { version = "0.25", features = ["v1_16"] }
-gstreamer-app = "0.25"
-gstreamer-video = "0.25"
-libc = "0.2.191"
-mdns-sd = "0.23.0"
+gstreamer = "0.24"
+gstreamer-allocators = { version = "0.24", features = ["v1_16"] }
+gstreamer-app = "0.24"
+gstreamer-video = "0.24"
+libc = "0.2"
+mdns-sd = "0.23"
 plist = "1"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.11"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
-zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
+zbus = { version = "5", default-features = false, features = ["async-io"] }

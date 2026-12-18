@@ -90,10 +90,8 @@ impl AudioStream {
                 time.saturating_sub(samples_duration(self.pending.len() / CHANNELS));
             let map = buffer.map_readable()?;
             self.pending.extend(
-                map.as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|b| i16::from_le_bytes(*b)),
+                map.chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]])),
             );
         }
         let mut samples = [0; LEN];

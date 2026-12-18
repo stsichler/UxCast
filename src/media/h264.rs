@@ -190,7 +190,7 @@ struct BitWriter {
 
 impl BitWriter {
     fn bit(&mut self, bit: bool) {
-        if self.len.is_multiple_of(8) {
+        if self.len % 8 == 0 {
             self.data.push(0);
         }
         if bit {

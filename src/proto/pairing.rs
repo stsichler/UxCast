@@ -36,9 +36,7 @@ pub fn pair(rtsp: &mut Rtsp, expected_key: Option<&[u8; 32]>) -> Result<Paired> 
         .as_slice()
         .try_into()
         .context("pair-setup: unexpected response size")?;
-    if let Some(k) = expected_key
-        && k != &server_ed
-    {
+    if expected_key.is_some_and(|k| k != &server_ed) {
         bail!("receiver key does not match its mDNS announcement (pk)");
     }
 

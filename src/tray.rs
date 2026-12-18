@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 use futures_util::StreamExt;
 use zbus::fdo::{DBusProxy, Error::InvalidArgs};
-use zbus::{ObjectPath, OwnedVariant, Structure, Variant, block_on, connection, interface};
+use zbus::zvariant::{ObjectPath, OwnedValue, Str, Structure, Value};
+use zbus::{block_on, connection, interface};
 
 use crate::media::is_wayland_session;
 
@@ -43,9 +44,9 @@ async fn serve(title: String, stop: fn()) -> zbus::Result<()> {
         title: title.clone(),
         icon: [16, 22, 24, 32, 48, 64].map(icon).into(),
     };
-    let connection = connection::Builder::session()
-        .serve_at(ITEM_PATH, item)
-        .serve_at(MENU_PATH, Menu { title, stop })
+    let connection = connection::Builder::session()?
+        .serve_at(ITEM_PATH, item)?
+        .serve_at(MENU_PATH, Menu { title, stop })?
         .build()
         .await?;
     let register = async || {
@@ -186,9 +187,9 @@ fn icon(size: i32) -> Pixmap {
     (size, size, pixels)
 }
 
-type Properties = HashMap<String, OwnedVariant>;
+type Properties = HashMap<String, OwnedValue>;
 /// Id, properties, children.
-type Layout = (i32, Properties, Vec<OwnedVariant>);
+type Layout = (i32, Properties, Vec<OwnedValue>);
 
 const ROOT: i32 = 0;
 const TITLE: i32 = 1;
@@ -202,7 +203,7 @@ struct Menu {
 
 impl Menu {
     fn properties(&self, id: i32) -> Option<Properties> {
-        let text = |s: &str| OwnedVariant::from(zbus::Str::from(s.to_owned()));
+        let text = |s: &str| OwnedValue::from(Str::from(s.to_owned()));
         let list = match id {
             ROOT => vec![("children-display", text("submenu"))],
             // "_" marks a shortcut key, "__" is an underscore
@@ -222,8 +223,8 @@ impl Menu {
             [TITLE, SEPARATOR, STOP]
                 .into_iter()
                 .filter_map(|id| {
-                    let item = (id, self.properties(id)?, Vec::<OwnedVariant>::new());
-                    Variant::from(Structure::from(item)).try_into().ok()
+                    let item = (id, self.properties(id)?, Vec::<OwnedValue>::new());
+                    Value::from(Structure::from(item)).try_into().ok()
                 })
                 .collect()
         } else {
@@ -269,18 +270,18 @@ impl Menu {
             .collect()
     }
 
-    fn get_property(&self, id: i32, name: &str) -> zbus::fdo::Result<OwnedVariant> {
+    fn get_property(&self, id: i32, name: &str) -> zbus::fdo::Result<OwnedValue> {
         self.properties(id)
             .and_then(|mut p| p.remove(name))
             .ok_or(InvalidArgs("no such property".into()))
     }
 
-    fn event(&self, id: i32, event_id: &str, _data: Variant<'_>, _timestamp: u32) {
+    fn event(&self, id: i32, event_id: &str, _data: Value<'_>, _timestamp: u32) {
         self.handle(id, event_id);
     }
 
     /// Returns the ids not found.
-    fn event_group(&self, events: Vec<(i32, String, OwnedVariant, u32)>) -> Vec<i32> {
+    fn event_group(&self, events: Vec<(i32, String, OwnedValue, u32)>) -> Vec<i32> {
         for (id, event, ..) in &events {
             self.handle(*id, event);
         }
@@ -323,7 +324,7 @@ impl Menu {
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use zbus::Type;
+    use zbus::zvariant::Type;
 
     use super::*;
 
@@ -350,7 +351,7 @@ mod tests {
             assert_eq!(child.value_signature().to_string(), "(ia{sv}av)");
         }
         let label = menu.get_property(TITLE, "label").unwrap();
-        assert_eq!(label, OwnedVariant::from(zbus::Str::from("to my__tv")));
+        assert_eq!(label, OwnedValue::from(Str::from("to my__tv")));
         assert!(menu.layout(4).is_none());
     }
 

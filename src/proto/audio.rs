@@ -109,7 +109,7 @@ impl AudioSender {
                 .send(&sync_packet(first, rtp, clock::ntp(frame.time)))?;
             self.last_sync = Some(Instant::now());
         }
-        let mut packet: Packet = [0; _];
+        let mut packet: Packet = [0; HEADER + alac::FRAME_BYTES];
         let (header, payload) = packet.split_first_chunk_mut::<HEADER>().unwrap();
         header[..2].copy_from_slice(&[0x80, 0x60]);
         header[2..4].copy_from_slice(&self.seq.to_be_bytes());
@@ -153,7 +153,7 @@ fn sync_packet(first: bool, rtp: u32, ntp: u64) -> [u8; 20] {
 /// AES-128-CBC over the whole 16-byte blocks; a trailing partial block stays clear.
 fn cbc_encrypt(cipher: &Aes128, iv: &[u8; 16], data: &mut [u8]) {
     let mut prev = *iv;
-    for chunk in data.as_chunks_mut::<16>().0 {
+    for chunk in data.chunks_exact_mut(16) {
         let mut block = aes::Block::default();
         for (b, (d, p)) in block.iter_mut().zip(chunk.iter().zip(prev)) {
             *b = d ^ p;
@@ -242,7 +242,7 @@ mod tests {
         let control = UdpSocket::bind((lo, 0)).unwrap();
         let mut sender = AudioSender::new(control, addr, addr, &[7; 16], &[9; 16]).unwrap();
         let mut frame = AudioFrame {
-            samples: [0x1234; _],
+            samples: [0x1234; alac::FRAME_SAMPLES * 2],
             position: 0,
             time: Duration::from_secs(100),
         };
@@ -275,7 +275,7 @@ mod tests {
         )
         .unwrap();
         let frame = |i: u64| AudioFrame {
-            samples: [0x1234; _],
+            samples: [0x1234; alac::FRAME_SAMPLES * 2],
             position: i * alac::FRAME_SAMPLES as u64,
             time: Duration::from_secs(100) + Duration::from_millis(8 * i),
         };

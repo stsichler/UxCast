@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
-use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
 use ashpd::desktop::{PersistMode, Session};
 use ashpd::zbus::block_on;
 use futures_util::StreamExt;
@@ -20,13 +20,15 @@ use futures_util::StreamExt;
 /// 16 (over 400 MB on a high-resolution laptop screen).
 const BUFFERS: u32 = 4;
 
+type CastSession = Session<'static, Screencast<'static>>;
+
 /// A running screen cast; ends when dropped.
 pub struct ScreenCast {
     fd: OwnedFd,
     node: u32,
     closed: Arc<AtomicBool>,
-    _session: Arc<Session<Screencast>>,
-    _proxy: Screencast,
+    _session: Arc<CastSession>,
+    _proxy: Screencast<'static>,
 }
 
 impl ScreenCast {
@@ -65,7 +67,7 @@ impl ScreenCast {
 }
 
 /// Set the returned flag when the desktop closes the session.
-fn watch(session: Arc<Session<Screencast>>) -> Arc<AtomicBool> {
+fn watch(session: Arc<CastSession>) -> Arc<AtomicBool> {
     let closed = Arc::new(AtomicBool::new(false));
     let flag = closed.clone();
     std::thread::spawn(move || {
@@ -87,33 +89,32 @@ async fn open() -> Result<ScreenCast> {
     let proxy = Screencast::new()
         .await
         .context("no ScreenCast portal (is xdg-desktop-portal running?)")?;
-    let session = Arc::new(proxy.create_session(Default::default()).await?);
+    let session = Arc::new(proxy.create_session().await?);
     let closed = watch(session.clone());
     let cursor = if proxy
         .available_cursor_modes()
         .await?
-        .contains(CursorMode::EMBEDDED)
+        .contains(CursorMode::Embedded)
     {
-        CursorMode::EMBEDDED
+        CursorMode::Embedded
     } else {
-        CursorMode::HIDDEN
+        CursorMode::Hidden
     };
     let token = std::fs::read_to_string(token_path()).ok();
     proxy
         .select_sources(
             &session,
-            SelectSourcesOptions::default()
-                .set_cursor_mode(cursor)
-                .set_sources(SourceType::MONITOR)
-                .set_multiple(false)
-                .set_restore_token(token.as_deref().map(str::trim))
-                .set_persist_mode(PersistMode::ExplicitlyRevoked),
+            cursor,
+            SourceType::Monitor.into(),
+            false,
+            token.as_deref().map(str::trim),
+            PersistMode::ExplicitlyRevoked,
         )
         .await?
         .response()
         .context("screen selection")?;
     let streams = proxy
-        .start(&session, None, Default::default())
+        .start(&session, None)
         .await?
         .response()
         .context("screen sharing was cancelled or refused")?;
@@ -122,9 +123,7 @@ async fn open() -> Result<ScreenCast> {
     }
     let stream = streams.streams().first().context("no screen selected")?;
     let node = stream.pipe_wire_node_id();
-    let fd = proxy
-        .open_pipe_wire_remote(&session, Default::default())
-        .await?;
+    let fd = proxy.open_pipe_wire_remote(&session).await?;
     Ok(ScreenCast {
         fd,
         node,

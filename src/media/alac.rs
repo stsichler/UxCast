@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn header_and_size() {
-        let out = encoded(&[0; _]);
+        let out = encoded(&[0; FRAME_SAMPLES * CHANNELS]);
         assert_eq!(FRAME_BYTES, 1412);
         // UxPlay checks the first byte: 0x20 = CPE element
         assert_eq!(out[0], 0x20);
@@ -176,10 +176,8 @@ mod tests {
         while let Some(s) = sink.try_pull_sample(gst::ClockTime::from_seconds(5)) {
             let map = s.buffer().unwrap().map_readable().unwrap();
             output.extend(
-                map.as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|b| i16::from_le_bytes(*b)),
+                map.chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]])),
             );
         }
         pipeline.set_state(gst::State::Null).unwrap();

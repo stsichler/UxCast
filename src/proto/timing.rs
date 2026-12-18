@@ -38,9 +38,8 @@ impl TimingServer {
                     match sock.recv_from(&mut buf) {
                         Ok((n, from)) => {
                             let received = clock::ntp(clock::now());
-                            if let Some(r) = reply(&buf[..n], received, clock::ntp(clock::now()))
-                                && sock.send_to(&r, from).is_ok()
-                            {
+                            let reply = reply(&buf[..n], received, clock::ntp(clock::now()));
+                            if reply.is_some_and(|r| sock.send_to(&r, from).is_ok()) {
                                 a.fetch_add(1, Ordering::Relaxed);
                             }
                         }

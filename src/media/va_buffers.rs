@@ -79,10 +79,9 @@ impl Pool {
     /// user destroys them.
     fn forget(&mut self, display: usize, context: Option<c_uint>, mut destroy: impl FnMut(c_uint)) {
         for slot in &mut self.0 {
-            if let Some(b) = *slot
-                && b.display == display
-                && context.is_none_or(|c| c == b.context)
-            {
+            let matches =
+                |b: &Buffer| b.display == display && context.is_none_or(|c| c == b.context);
+            if let Some(b) = slot.filter(matches) {
                 if b.free {
                     destroy(b.id);
                 }
@@ -169,10 +168,12 @@ pub unsafe extern "C" fn vaCreateBuffer(
         return ERROR_UNIMPLEMENTED;
     };
     let reusable = kind == CODED_BUFFER && count == 1 && data.is_null() && !id.is_null();
-    if reusable && let Some(old) = pool().take(display as usize, context, size) {
-        // SAFETY: not null, and the caller provides room for the result
-        unsafe { *id = old };
-        return SUCCESS;
+    if reusable {
+        if let Some(old) = pool().take(display as usize, context, size) {
+            // SAFETY: not null, and the caller provides room for the result
+            unsafe { *id = old };
+            return SUCCESS;
+        }
     }
     // SAFETY: the caller's arguments, unchanged
     let status = unsafe { (va.create_buffer)(display, context, kind, size, count, data, id) };
