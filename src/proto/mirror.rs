@@ -21,7 +21,7 @@ use ctr::cipher::{KeyIvInit, StreamCipher};
 use sha2::{Digest, Sha512};
 
 use crate::clock;
-use crate::media::{Codec, VideoFrame, parameter_sets};
+use crate::media::{Codec, FRAME_BUFFER, VideoFrame, parameter_sets};
 
 type Aes128Ctr = ctr::Ctr128BE<Aes128>;
 
@@ -35,6 +35,8 @@ pub struct MirrorSender {
     height: u32,
     /// Payload of the codec packet.
     codec_payload: Option<Vec<u8>>,
+    /// Packets of the current frame; reused.
+    out: Vec<u8>,
     started: bool,
     bytes: u64,
 }
@@ -58,6 +60,7 @@ impl MirrorSender {
             width,
             height,
             codec_payload: None,
+            out: Vec::with_capacity(FRAME_BUFFER),
             started: false,
             bytes: 0,
         })
@@ -81,17 +84,18 @@ impl MirrorSender {
             bail!("video frame before codec data")
         };
         let ts = clock::q32(frame.time);
-        let mut out = Vec::with_capacity(2 * HEADER + codec.len() + frame.data.len());
+        let out = &mut self.out;
+        out.clear();
         if frame.keyframe {
             out.extend_from_slice(&codec_header(codec.len(), ts, self.width, self.height));
             out.extend_from_slice(codec);
         }
-        let mut payload = frame.data.clone();
-        self.cipher.apply_keystream(&mut payload);
-        out.extend_from_slice(&frame_header(payload.len(), ts, frame.keyframe));
-        out.extend_from_slice(&payload);
+        out.extend_from_slice(&frame_header(frame.data.len(), ts, frame.keyframe));
+        let payload = out.len();
+        out.extend_from_slice(&frame.data);
+        self.cipher.apply_keystream(&mut out[payload..]);
         self.stream
-            .write_all(&out)
+            .write_all(out)
             .context("cannot send video (receiver gone?)")?;
         self.bytes += out.len() as u64;
         self.started = true;
@@ -228,6 +232,33 @@ mod tests {
             );
         }
         assert!(c[48..56].iter().all(|&b| b == 0), "no offset");
+    }
+
+    #[test]
+    fn no_heap_operations_while_sending() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut s = MirrorSender::connect(addr, &[3; 16], 42, 640, 360).unwrap();
+        let (mut rx, _) = listener.accept().unwrap();
+        let reader = std::thread::spawn(move || std::io::copy(&mut rx, &mut std::io::sink()));
+        let mut frame = VideoFrame {
+            codec: Codec::H264,
+            data: vec![0xaa; 100_000],
+            time: Duration::from_secs(1),
+            keyframe: true,
+            codec_data: Some(vec![1; 40]),
+        };
+        s.send(&frame).unwrap();
+        frame.codec_data = None;
+        let operations = crate::heap_count::heap_operations(|| {
+            for i in 0..20 {
+                frame.keyframe = i % 10 == 0;
+                assert!(s.send(&frame).unwrap());
+            }
+        });
+        assert_eq!(operations, 0);
+        drop(s);
+        reader.join().unwrap().unwrap();
     }
 
     #[test]

@@ -5,6 +5,8 @@ mod cast;
 mod clock;
 mod connect;
 mod discovery;
+#[cfg(test)]
+mod heap_count;
 mod media;
 mod proto;
 

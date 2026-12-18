@@ -13,6 +13,10 @@ use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, S
 use ashpd::desktop::{PersistMode, Session};
 use ashpd::zbus::block_on;
 
+/// Screen-sized buffers to ask the compositor for. By default it allocates
+/// 16 (over 400 MB on a high-resolution laptop screen).
+const BUFFERS: u32 = 4;
+
 /// A running screen cast; ends when dropped.
 pub struct ScreenCast {
     fd: OwnedFd,
@@ -36,10 +40,13 @@ impl ScreenCast {
     /// mode). PipeWire reports a bogus pixel aspect ratio (1/2147483647),
     /// which would distort scaling, and a variable frame rate, which made
     /// encoders write odd timing (e.g. 240 fps) that UxPlay could not play.
-    pub fn source(&self, fps: u32) -> String {
+    ///
+    /// `gpu`: frames stay in graphics memory (DMA-BUF).
+    pub fn source(&self, fps: u32, gpu: bool) -> String {
+        let memory = if gpu { "(memory:DMABuf)" } else { "" };
         format!(
-            "pipewiresrc fd={} path={} do-timestamp=true \
-             ! video/x-raw ! videorate drop-only=true max-rate={fps} \
+            "pipewiresrc fd={} path={} do-timestamp=true max-buffers={BUFFERS} \
+             ! video/x-raw{memory} ! videorate drop-only=true max-rate={fps} \
              ! capssetter caps=video/x-raw,pixel-aspect-ratio=1/1,framerate={fps}/1",
             self.fd.as_raw_fd(),
             self.node,

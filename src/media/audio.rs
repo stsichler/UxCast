@@ -6,7 +6,10 @@ use anyhow::{Context, Result};
 use clap::ValueEnum;
 
 use super::Pipeline;
-use super::alac::{CHANNELS, FRAME_SAMPLES, SAMPLE_RATE};
+use super::alac::{CHANNELS, FRAME_SAMPLES, SAMPLE_RATE, Samples};
+
+/// Room for pending samples (0.5 s), far more than one capture buffer.
+const PENDING: usize = SAMPLE_RATE as usize / 2 * CHANNELS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum AudioSource {
@@ -41,8 +44,7 @@ impl AudioConfig {
 
 #[derive(Clone, Debug)]
 pub struct AudioFrame {
-    /// Interleaved stereo samples, [`FRAME_SAMPLES`] per channel.
-    pub samples: Vec<i16>,
+    pub samples: Samples,
     /// Index of the first sample since the stream started (for RTP timestamps).
     pub position: u64,
     /// Capture time of the first sample (CLOCK_MONOTONIC, see [`super::now`]).
@@ -65,7 +67,7 @@ impl AudioStream {
     pub fn start(cfg: &AudioConfig) -> Result<Self> {
         Ok(Self {
             pipeline: Pipeline::start(&cfg.pipeline())?,
-            pending: Vec::new(),
+            pending: Vec::with_capacity(PENDING),
             pending_time: Duration::ZERO,
             position: 0,
         })
@@ -94,7 +96,9 @@ impl AudioStream {
                     .map(|b| i16::from_le_bytes(*b)),
             );
         }
-        let samples: Vec<i16> = self.pending.drain(..LEN).collect();
+        let mut samples = [0; LEN];
+        samples.copy_from_slice(&self.pending[..LEN]);
+        self.pending.drain(..LEN);
         let frame = AudioFrame {
             samples,
             position: self.position,
@@ -109,6 +113,23 @@ impl AudioStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::heap_count::heap_operations;
+
+    #[test]
+    fn no_heap_operations_while_streaming() {
+        let cfg = AudioConfig {
+            source: AudioSource::Test,
+        };
+        let mut s = AudioStream::start(&cfg).unwrap();
+        let mut frames = |n| {
+            for _ in 0..n {
+                let frame = s.next(Duration::from_secs(2)).unwrap();
+                assert!(frame.is_some(), "audio within 2 s");
+            }
+        };
+        frames(20);
+        assert_eq!(heap_operations(|| frames(100)), 0);
+    }
 
     #[test]
     fn test_tone_frames() {

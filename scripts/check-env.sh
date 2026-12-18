@@ -20,13 +20,13 @@ for t in Xvfb ffprobe; do
 done
 
 echo "Libraries (pkg-config):"
-for p in gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-audio-1.0; do
+for p in gstreamer-1.0 gstreamer-app-1.0 gstreamer-allocators-1.0 gstreamer-video-1.0 gstreamer-audio-1.0; do
     v=$(pkg-config --modversion "$p" 2>/dev/null) && ok "$p $v" || fail "$p"
 done
 
 echo "GStreamer elements:"
 for e in videotestsrc audiotestsrc ximagesrc pulsesrc videoconvert videoscale \
-         audioconvert audioresample h264parse appsink appsrc x264enc avenc_aac; do
+         audioconvert audioresample appsink appsrc x264enc avenc_aac; do
     gst-inspect-1.0 --exists "$e" && ok "$e" || fail "$e"
 done
 for e in pipewiresrc nvh264enc vah264enc vaapih264enc openh264enc avenc_alac fdkaacenc; do

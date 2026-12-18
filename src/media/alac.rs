@@ -34,14 +34,12 @@ const ID_END: u32 = 7;
 /// Size in bytes of one encoded frame.
 pub const FRAME_BYTES: usize = (23 + FRAME_SAMPLES * CHANNELS * 16 + 3).div_ceil(8);
 
-/// Encode one frame of interleaved stereo samples (`FRAME_SAMPLES * 2` values).
-pub fn encode(samples: &[i16]) -> Vec<u8> {
-    assert_eq!(
-        samples.len(),
-        FRAME_SAMPLES * CHANNELS,
-        "ALAC frame needs {FRAME_SAMPLES} stereo samples"
-    );
-    let mut w = BitWriter::with_capacity(FRAME_BYTES);
+/// The samples of one frame, interleaved L R L R ...
+pub type Samples = [i16; FRAME_SAMPLES * CHANNELS];
+
+/// Encode one frame.
+pub fn encode(samples: &Samples, out: &mut [u8; FRAME_BYTES]) {
+    let mut w = BitWriter::new(out);
     w.put(ID_CPE, 3);
     w.put(0, 4); // element instance tag
     w.put(0, 12); // unused
@@ -52,22 +50,29 @@ pub fn encode(samples: &[i16]) -> Vec<u8> {
         w.put(u32::from(s as u16), 16);
     }
     w.put(ID_END, 3);
-    w.finish()
+    w.finish();
 }
 
-struct BitWriter {
-    buf: Vec<u8>,
+struct BitWriter<'a> {
+    out: &'a mut [u8],
+    len: usize,
     acc: u64,
     bits: u32,
 }
 
-impl BitWriter {
-    fn with_capacity(n: usize) -> Self {
+impl<'a> BitWriter<'a> {
+    fn new(out: &'a mut [u8]) -> Self {
         Self {
-            buf: Vec::with_capacity(n),
+            out,
+            len: 0,
             acc: 0,
             bits: 0,
         }
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.out[self.len] = byte;
+        self.len += 1;
     }
 
     fn put(&mut self, value: u32, n: u32) {
@@ -76,15 +81,15 @@ impl BitWriter {
         self.bits += n;
         while self.bits >= 8 {
             self.bits -= 8;
-            self.buf.push((self.acc >> self.bits) as u8);
+            self.push((self.acc >> self.bits) as u8);
         }
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn finish(mut self) {
         if self.bits > 0 {
-            self.buf.push((self.acc << (8 - self.bits)) as u8);
+            self.push((self.acc << (8 - self.bits)) as u8);
         }
-        self.buf
+        debug_assert_eq!(self.len, self.out.len());
     }
 }
 
@@ -92,14 +97,15 @@ impl BitWriter {
 mod tests {
     use super::*;
 
-    fn frame(f: impl Fn(usize) -> i16) -> Vec<i16> {
-        (0..FRAME_SAMPLES * CHANNELS).map(f).collect()
+    fn encoded(samples: &Samples) -> [u8; FRAME_BYTES] {
+        let mut out = [0xee; FRAME_BYTES];
+        encode(samples, &mut out);
+        out
     }
 
     #[test]
     fn header_and_size() {
-        let out = encode(&frame(|_| 0));
-        assert_eq!(out.len(), FRAME_BYTES);
+        let out = encoded(&[0; _]);
         assert_eq!(FRAME_BYTES, 1412);
         // UxPlay checks the first byte: 0x20 = CPE element
         assert_eq!(out[0], 0x20);
@@ -109,7 +115,7 @@ mod tests {
 
     #[test]
     fn samples_are_big_endian_after_23_bits() {
-        let out = encode(&frame(|i| if i == 0 { -1 } else { 0x1234 }));
+        let out = encoded(&std::array::from_fn(|i| if i == 0 { -1 } else { 0x1234 }));
         // bit 23 starts the first sample (0xffff)
         assert_eq!(out[2], 0x03);
         assert_eq!(out[3], 0xff);
@@ -160,8 +166,8 @@ mod tests {
             .map(|i| ((i as i64 * 7919) % 65536 - 32768) as i16)
             .collect();
         for chunk in input.chunks(len) {
-            src.push_buffer(gst::Buffer::from_slice(encode(chunk)))
-                .unwrap();
+            let frame = encoded(chunk.try_into().unwrap());
+            src.push_buffer(gst::Buffer::from_slice(frame)).unwrap();
         }
         src.end_of_stream().unwrap();
         let mut output = Vec::new();

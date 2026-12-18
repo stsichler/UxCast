@@ -21,8 +21,9 @@ upstream UxPlay).
 ## Requirements
 
 - GStreamer 1.24 or newer with the base, good, bad and ugly plugins
-  (`ximagesrc`, `pipewiresrc`, `pulsesrc`, `h264parse`, `h265parse`, an encoder).
+  (`ximagesrc`, `pipewiresrc`, `pulsesrc`, an encoder).
 - On Wayland: `xdg-desktop-portal` with a backend for your desktop.
+- With VA-API: access to `/dev/udmabuf`, if possible; saves memory traffic.
 - Rust (to build).
 
 ## Build

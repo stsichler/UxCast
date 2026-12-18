@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::clock;
-use crate::media::alac::{self, FRAME_SAMPLES, SAMPLE_RATE};
+use crate::media::alac::{FRAME_SAMPLES, SAMPLE_RATE};
 use crate::media::{self, AudioConfig, AudioStream, VideoConfig, VideoStream};
 
 const POLL: Duration = Duration::from_millis(500);
@@ -53,7 +53,8 @@ fn capture_video(cfg: &VideoConfig, run_time: Duration, dump: Option<&Path>) -> 
     let mut codec_data = Vec::new();
     let (mut frames, mut keyframes, mut bytes) = (0u64, 0u64, 0usize);
     let (mut first, mut last, mut max_gap) = (None, Duration::ZERO, Duration::ZERO);
-    let mut ages = Vec::new();
+    let expected = (run_time.as_secs_f64() * f64::from(cfg.fps)) as usize;
+    let mut ages = Vec::with_capacity(expected.min(1 << 20) + 64);
     let (mut last_key, mut key_min, mut key_max) = (None::<u64>, u64::MAX, 0);
     while Instant::now() < deadline {
         let Some(f) = stream.next(POLL)? else {
@@ -64,7 +65,7 @@ fn capture_video(cfg: &VideoConfig, run_time: Duration, dump: Option<&Path>) -> 
             codec_data.clone_from(cd);
         }
         if let Some(w) = &mut file {
-            w.write_all(&media::annex_b(&codec_data, &f)?)?;
+            media::write_annex_b(w, &codec_data, f)?;
         }
         match first {
             None => first = Some(f.time),
@@ -135,10 +136,6 @@ fn capture_audio(cfg: &AudioConfig, run_time: Duration) -> Result<String> {
                 .map(|s| s.unsigned_abs())
                 .max()
                 .unwrap_or(0),
-        );
-        anyhow::ensure!(
-            alac::encode(&f.samples).len() == alac::FRAME_BYTES,
-            "bad ALAC frame size"
         );
         first.get_or_insert((f.time, f.position));
         last = Some((f.time, f.position));

@@ -199,10 +199,10 @@ fn stream(session: &mut Session, opts: &Options, video: Option<&VideoConfig>) ->
                     if let Some(cd) = &f.codec_data {
                         codec_data.clone_from(cd);
                     }
-                    if sender.send(&f)? {
+                    if sender.send(f)? {
                         frames += 1;
                         if let Some(w) = &mut file {
-                            w.write_all(&media::annex_b(&codec_data, &f)?)?;
+                            media::write_annex_b(w, &codec_data, f)?;
                         }
                     }
                 }

@@ -26,10 +26,13 @@ use crate::media::AudioFrame;
 use crate::media::alac;
 
 const SYNC_INTERVAL: Duration = Duration::from_secs(1);
+const HEADER: usize = 12;
+/// A data packet: header and one ALAC frame.
+type Packet = [u8; HEADER + alac::FRAME_BYTES];
 /// Packets kept for resends (~4 s of audio).
 const HISTORY: usize = 512;
-/// Sent packets by sequence number, oldest first.
-type History = Mutex<VecDeque<(u16, Vec<u8>)>>;
+/// Sent packets by sequence number, oldest first; never grows.
+type History = Mutex<VecDeque<(u16, Packet)>>;
 
 pub struct AudioSender {
     data: UdpSocket,
@@ -106,14 +109,15 @@ impl AudioSender {
                 .send(&sync_packet(first, rtp, clock::ntp(frame.time)))?;
             self.last_sync = Some(Instant::now());
         }
-        let mut payload = alac::encode(&frame.samples);
-        cbc_encrypt(&self.cipher, &self.iv, &mut payload);
-        let mut packet = Vec::with_capacity(12 + payload.len());
-        packet.extend_from_slice(&[0x80, 0x60]);
-        packet.extend_from_slice(&self.seq.to_be_bytes());
-        packet.extend_from_slice(&rtp.to_be_bytes());
-        packet.extend_from_slice(&[0; 4]); // ssrc
-        packet.extend_from_slice(&payload);
+        let mut packet: Packet = [0; _];
+        let (header, payload) = packet.split_first_chunk_mut::<HEADER>().unwrap();
+        header[..2].copy_from_slice(&[0x80, 0x60]);
+        header[2..4].copy_from_slice(&self.seq.to_be_bytes());
+        header[4..8].copy_from_slice(&rtp.to_be_bytes()); // then the ssrc: 0
+        let payload: &mut [u8; alac::FRAME_BYTES] =
+            payload.try_into().expect("room for one ALAC frame");
+        alac::encode(&frame.samples, payload);
+        cbc_encrypt(&self.cipher, &self.iv, payload);
         self.data
             .send(&packet)
             .context("cannot send audio packet")?;
@@ -177,9 +181,10 @@ fn serve_resends(sock: &UdpSocket, history: &History, stop: &AtomicBool, resent:
         for i in 0..count {
             let want = first.wrapping_add(i);
             if let Some((_, packet)) = h.iter().find(|(s, _)| *s == want) {
-                let mut reply = vec![0x80, 0xd6];
-                reply.extend_from_slice(&seq.to_be_bytes());
-                reply.extend_from_slice(packet);
+                let mut reply = [0; 4 + size_of::<Packet>()];
+                reply[..2].copy_from_slice(&[0x80, 0xd6]);
+                reply[2..4].copy_from_slice(&seq.to_be_bytes());
+                reply[4..].copy_from_slice(packet);
                 seq = seq.wrapping_add(1);
                 if sock.send(&reply).is_ok() {
                     resent.fetch_add(1, Ordering::Relaxed);
@@ -230,6 +235,28 @@ mod tests {
     }
 
     #[test]
+    fn no_heap_operations_while_sending() {
+        let lo = Ipv4Addr::LOCALHOST;
+        let receiver = UdpSocket::bind((lo, 0)).unwrap();
+        let addr = receiver.local_addr().unwrap();
+        let control = UdpSocket::bind((lo, 0)).unwrap();
+        let mut sender = AudioSender::new(control, addr, addr, &[7; 16], &[9; 16]).unwrap();
+        let mut frame = AudioFrame {
+            samples: [0x1234; _],
+            position: 0,
+            time: Duration::from_secs(100),
+        };
+        // more than the history holds
+        let operations = crate::heap_count::heap_operations(|| {
+            for _ in 0..HISTORY + 10 {
+                sender.send(&frame).unwrap();
+                frame.position += alac::FRAME_SAMPLES as u64;
+            }
+        });
+        assert_eq!(operations, 0);
+    }
+
+    #[test]
     fn sends_packets_and_resends_on_request() {
         let lo = Ipv4Addr::LOCALHOST;
         let receiver_data = UdpSocket::bind((lo, 0)).unwrap();
@@ -248,7 +275,7 @@ mod tests {
         )
         .unwrap();
         let frame = |i: u64| AudioFrame {
-            samples: vec![0x1234; alac::FRAME_SAMPLES * 2],
+            samples: [0x1234; _],
             position: i * alac::FRAME_SAMPLES as u64,
             time: Duration::from_secs(100) + Duration::from_millis(8 * i),
         };
@@ -269,7 +296,8 @@ mod tests {
             let rtp = u32::from_be_bytes(buf[4..8].try_into().unwrap());
             assert_eq!(rtp, sync_rtp.wrapping_add(i * 352));
             // last 4 bytes (1412 % 16) are clear: end of the ALAC frame
-            let clear = alac::encode(&frame(0).samples);
+            let mut clear = [0; alac::FRAME_BYTES];
+            alac::encode(&frame(0).samples, &mut clear);
             assert_eq!(buf[n - 4..n], clear[clear.len() - 4..]);
         }
         assert_eq!(seqs[1], seqs[0].wrapping_add(1));

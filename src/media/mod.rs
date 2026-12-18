@@ -3,29 +3,40 @@
 //! Each stream runs its own pipeline ending in an `appsink`. Both use the
 //! GStreamer system clock (CLOCK_MONOTONIC, the same as [`crate::clock`]),
 //! so frame times of audio and video are directly comparable.
+//!
+//! While streaming, our code works on preallocated buffers only; tests check
+//! that there are no heap operations per frame. GStreamer's buffers are
+//! reused, too (see [`recycle`]).
 
 pub mod alac;
 mod audio;
 mod h264;
 mod portal;
+mod recycle;
+mod shared_pool;
+mod va_buffers;
 pub mod video;
 
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
 pub use video::{
-    Codec, CodecChoice, Encoder, VideoConfig, VideoFrame, VideoSource, VideoStream, annex_b,
-    parameter_sets,
+    Codec, CodecChoice, Encoder, FRAME_BUFFER, VideoConfig, VideoFrame, VideoSource, VideoStream,
+    parameter_sets, write_annex_b,
 };
 
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use gstreamer as gst;
+use gstreamer::glib::translate::from_glib_none;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
+use gstreamer_video as gst_video;
 
 /// Initialise GStreamer; may be called more than once.
 pub fn init() -> Result<()> {
-    gst::init().context("cannot initialise GStreamer")
+    gst::init().context("cannot initialise GStreamer")?;
+    recycle::install();
+    Ok(())
 }
 
 fn clock_to_duration(t: gst::ClockTime) -> Duration {
@@ -34,6 +45,69 @@ fn clock_to_duration(t: gst::ClockTime) -> Duration {
 
 fn element_exists(name: &str) -> bool {
     gst::ElementFactory::find(name).is_some()
+}
+
+/// Name of the `imagefreeze` element that repeats raw frames.
+const REPEAT: &str = "repeat";
+
+/// Name of the element that brings raw frames from shared to graphics memory.
+const UPLOAD: &str = "upload";
+
+/// Name of the element that takes the compositor's frames in graphics memory.
+const IMPORT: &str = "import";
+
+/// `pipewiresrc` wraps the compositor's few buffers in new memory objects for
+/// every frame. `vapostproc` keeps the GPU mapping with the memory object, so
+/// it mapped and unmapped the whole screen each time, which locks the buffers
+/// the compositor works with. Hand on the lasting objects instead.
+fn use_lasting_memory(buffer: &mut gst::BufferRef) {
+    for i in 0..buffer.n_memory() {
+        let memory = buffer.peek_memory(i);
+        if let Some(parent) = memory.parent()
+            && parent.offset() == memory.offset()
+            && parent.size() >= memory.size()
+        {
+            // SAFETY: a valid memory object; this takes a new reference
+            let parent: gst::Memory = unsafe { from_glib_none(parent.as_ptr()) };
+            buffer.replace_memory(i, parent);
+        }
+    }
+}
+
+/// Let the elements before `pad` write into shared memory.
+fn offer_shared_pool(pad: &gst::Pad) {
+    pad.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM, |_, info| {
+        if let Some(query) = info.query_mut()
+            && let gst::QueryViewMut::Allocation(q) = query.view_mut()
+            && let Some(layout) = q.get().0.and_then(shared_pool::Layout::new)
+        {
+            let pool = shared_pool::SharedPool::default();
+            q.add_allocation_pool(Some(&pool), layout.size as u32, 4, 0);
+            q.add_allocation_meta::<gst_video::VideoMeta>(None);
+            return gst::PadProbeReturn::Handled;
+        }
+        gst::PadProbeReturn::Ok
+    });
+}
+
+/// Let the element before `pad` reuse its output frames. `imagefreeze` offers
+/// no buffer pool; with GStreamer 1.28 and a VA encoder each frame (3 MB for
+/// 1080p) was allocated anew.
+fn offer_buffer_pool(pad: &gst::Pad) {
+    pad.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM, |_, info| {
+        if let Some(query) = info.query_mut()
+            && let gst::QueryViewMut::Allocation(q) = query.view_mut()
+            && let Some(video) = q
+                .get()
+                .0
+                .and_then(|caps| gst_video::VideoInfo::from_caps(caps).ok())
+        {
+            let pool = gst_video::VideoBufferPool::new();
+            q.add_allocation_pool(Some(&pool), video.size() as u32, 4, 0);
+            return gst::PadProbeReturn::Handled;
+        }
+        gst::PadProbeReturn::Ok
+    });
 }
 
 /// A running pipeline with an `appsink` named `sink`; stopped on drop.
@@ -54,6 +128,21 @@ impl Pipeline {
             .by_name("sink")
             .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
             .ok_or_else(|| anyhow!("pipeline has no appsink named 'sink'"))?;
+        if let Some(repeat) = pipeline.by_name(REPEAT) {
+            offer_buffer_pool(&repeat.static_pad("sink").context("no sink pad")?);
+        }
+        if let Some(import) = pipeline.by_name(IMPORT) {
+            let pad = import.static_pad("sink").context("no sink pad")?;
+            pad.add_probe(gst::PadProbeType::BUFFER, |_, info| {
+                if let Some(buffer) = info.buffer_mut() {
+                    use_lasting_memory(buffer.make_mut());
+                }
+                gst::PadProbeReturn::Ok
+            });
+        }
+        if let Some(upload) = pipeline.by_name(UPLOAD) {
+            offer_shared_pool(&upload.static_pad("sink").context("no sink pad")?);
+        }
         let p = Self { pipeline, sink };
         if p.pipeline.set_state(gst::State::Playing).is_err() {
             p.check_bus()?;
@@ -118,5 +207,19 @@ mod tests {
         let gst_now = clock_to_duration(gst::SystemClock::obtain().time());
         let diff = gst_now.as_secs_f64() - crate::clock::now().as_secs_f64();
         assert!(diff.abs() < 0.01, "GStreamer clock differs by {diff} s");
+    }
+
+    #[test]
+    fn lasting_memory_replaces_shares_of_it() {
+        init().unwrap();
+        let screen = gst::Memory::with_size(1000);
+        for (share, replaced) in [(screen.share(..), true), (screen.share(100..), false)] {
+            let mut buffer = gst::Buffer::new();
+            let b = buffer.make_mut();
+            b.append_memory(share);
+            assert_ne!(b.peek_memory(0).as_ptr(), screen.as_ptr());
+            use_lasting_memory(b);
+            assert_eq!(b.peek_memory(0).as_ptr() == screen.as_ptr(), replaced);
+        }
     }
 }

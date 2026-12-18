@@ -65,8 +65,16 @@ pub fn fix_sps(nal: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(Some(out))
 }
 
-/// What [`fix_sps`] needs from an SPS; positions are bits in the RBSP.
+/// `chroma_format_idc`, `bit_depth_luma_minus8` and `bit_depth_chroma_minus8`.
+pub fn format(sps: &[u8]) -> Result<[u8; 3]> {
+    let rbsp = unescape(sps.get(1..).context("empty SPS")?);
+    Ok(layout(&rbsp)?.format.map(|v| v as u8))
+}
+
+/// What is needed from an SPS; positions are bits in the RBSP.
 struct Layout {
+    /// See [`format`].
+    format: [u64; 3],
     max_num_ref_frames: u64,
     /// `vui_parameters_present_flag`
     vui_flag: usize,
@@ -79,13 +87,13 @@ fn layout(rbsp: &[u8]) -> Result<Layout> {
     let profile = r.u(8)?;
     r.u(16)?; // constraint flags, level
     r.ue()?; // seq_parameter_set_id
+    let mut format = [1, 0, 0]; // 4:2:0, 8 bits
     if [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].contains(&profile) {
         let chroma_format = r.ue()?;
         if chroma_format == 3 {
             r.u(1)?; // separate_colour_plane_flag
         }
-        r.ue()?; // bit_depth_luma_minus8
-        r.ue()?; // bit_depth_chroma_minus8
+        format = [chroma_format, r.ue()?, r.ue()?];
         r.u(1)?; // qpprime_y_zero_transform_bypass_flag
         if r.u(1)? == 1 {
             let lists = if chroma_format == 3 { 12 } else { 8 };
@@ -127,6 +135,7 @@ fn layout(rbsp: &[u8]) -> Result<Layout> {
     let vui_flag = r.pos;
     if r.u(1)? == 0 {
         return Ok(Layout {
+            format,
             max_num_ref_frames,
             vui_flag,
             pic_struct_flag: None,
@@ -165,6 +174,7 @@ fn layout(rbsp: &[u8]) -> Result<Layout> {
         r.u(1)?; // low_delay_hrd_flag
     }
     Ok(Layout {
+        format,
         max_num_ref_frames,
         vui_flag,
         pic_struct_flag: Some(r.pos),
@@ -207,9 +217,9 @@ impl BitWriter {
     }
 }
 
-struct Bits<'a> {
-    data: &'a [u8],
-    pos: usize,
+pub struct Bits<'a> {
+    pub data: &'a [u8],
+    pub pos: usize,
 }
 
 impl Bits<'_> {
@@ -220,7 +230,7 @@ impl Bits<'_> {
         Ok(bit.into())
     }
 
-    fn u(&mut self, n: u32) -> Result<u64> {
+    pub fn u(&mut self, n: u32) -> Result<u64> {
         let mut v = 0;
         for _ in 0..n {
             v = v << 1 | u64::from(self.bit()?);
@@ -228,7 +238,7 @@ impl Bits<'_> {
         Ok(v)
     }
 
-    fn ue(&mut self) -> Result<u64> {
+    pub fn ue(&mut self) -> Result<u64> {
         let mut zeros = 0;
         while self.bit()? == 0 {
             zeros += 1;
@@ -271,7 +281,7 @@ impl Bits<'_> {
 }
 
 /// Remove emulation prevention bytes (00 00 03 → 00 00).
-fn unescape(data: &[u8]) -> Vec<u8> {
+pub fn unescape(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     let mut zeros = 0;
     for &b in data {
