@@ -774,6 +774,7 @@ pub fn write_annex_b(w: &mut impl Write, codec_data: &[u8], frame: &VideoFrame) 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::media::missing;
     use gstreamer::prelude::*;
 
     fn au(nals: &[&[u8]]) -> Vec<u8> {
@@ -880,6 +881,9 @@ pub mod tests {
 
     #[test]
     fn no_heap_operations_while_streaming() {
+        if missing("x264enc") {
+            return;
+        }
         let cfg = VideoConfig {
             source: VideoSource::Test,
             codec: CodecChoice::H264,
@@ -1059,6 +1063,9 @@ pub mod tests {
     /// few changes, still gives 30.
     #[test]
     fn repeats_frames_of_a_slow_source() {
+        if missing("x264enc") {
+            return;
+        }
         let cfg = VideoConfig {
             width: 320,
             height: 180,
@@ -1093,10 +1100,7 @@ pub mod tests {
     }
 
     fn check_stream(codec: Codec, encoder: Encoder) {
-        super::super::init().unwrap();
-        let element = encoder.element(codec).unwrap();
-        if encoder.is_hardware() && !element_exists(element) {
-            eprintln!("{element} not available, skipped");
+        if missing(encoder.element(codec).unwrap()) {
             return;
         }
         let cfg = VideoConfig {

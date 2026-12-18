@@ -48,6 +48,18 @@ fn element_exists(name: &str) -> bool {
     gst::ElementFactory::find(name).is_some()
 }
 
+/// For tests that need an optional GStreamer element, e.g. one that some
+/// distributions do not ship: whether to skip the test.
+#[cfg(test)]
+fn missing(element: &str) -> bool {
+    init().unwrap();
+    let missing = !element_exists(element);
+    if missing {
+        eprintln!("{element} not available, skipped");
+    }
+    missing
+}
+
 /// Name of the `imagefreeze` element that repeats raw frames.
 const REPEAT: &str = "repeat";
 

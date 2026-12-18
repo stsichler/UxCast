@@ -134,7 +134,9 @@ mod tests {
         use gstreamer_app as gst_app;
         use std::str::FromStr;
 
-        crate::media::init().unwrap();
+        if crate::media::missing("avdec_alac") {
+            return;
+        }
         let pipeline = gst::parse::launch(
             "appsrc name=src format=time ! avdec_alac ! audioconvert \
              ! audio/x-raw,format=S16LE,layout=interleaved ! appsink name=sink sync=false",
