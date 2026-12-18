@@ -18,6 +18,7 @@ mod va_buffers;
 pub mod video;
 
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
+pub use portal::is_wayland_session;
 pub use video::{
     Codec, CodecChoice, Encoder, FRAME_BUFFER, VideoConfig, VideoFrame, VideoSource, VideoStream,
     parameter_sets, write_annex_b,

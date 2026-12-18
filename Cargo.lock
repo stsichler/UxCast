@@ -1357,6 +1357,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "x25519-dalek",
+ "zbus",
 ]
 
 [[package]]

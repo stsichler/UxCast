@@ -16,8 +16,10 @@ upstream UxPlay).
 - Video: H.264, or H.265 if the receiver accepts it (UxPlay `-h265`) and a
   hardware encoder works. Encoders: NVIDIA NVENC, VA-API (Intel, AMD),
   x264, OpenH264.
-- Ends cleanly when the receiver disappears or you stop screen sharing in the
-  desktop's panel (Wayland).
+- Icon in the panel while streaming, with a menu to stop. On GNOME and KDE with
+  Wayland it is the desktop's own; elsewhere the panel must support
+  StatusNotifier icons (most do). Icon themes can replace it (`uxcast-tray`).
+- Ends cleanly when the receiver disappears.
 
 ## Requirements
 

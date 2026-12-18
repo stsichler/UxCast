@@ -13,6 +13,7 @@ use crate::connect;
 use crate::media::alac::{FRAME_SAMPLES, SAMPLE_RATE};
 use crate::media::{self, AudioConfig, AudioStream, CodecChoice, VideoConfig, VideoStream};
 use crate::proto::{AudioSender, MirrorSender, Session, Target};
+use crate::tray;
 
 const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(100);
@@ -73,7 +74,7 @@ pub fn run(opts: &Options) -> Result<()> {
     println!("connecting to {} ({})", target.name, target.addr);
     let video = opts.video.map(|v| video_config(v, &target)).transpose()?;
     let mut session = Session::connect(&target)?;
-    let s = match stream(&mut session, opts, video.as_ref()) {
+    let s = match stream(&mut session, &target.name, opts, video.as_ref()) {
         Ok(s) => s,
         Err(e) => {
             session.abort();
@@ -126,7 +127,12 @@ fn video_config(cfg: &VideoConfig, target: &Target) -> Result<VideoConfig> {
     Ok(cfg)
 }
 
-fn stream(session: &mut Session, opts: &Options, video: Option<&VideoConfig>) -> Result<Stats> {
+fn stream(
+    session: &mut Session,
+    receiver: &str,
+    opts: &Options,
+    video: Option<&VideoConfig>,
+) -> Result<Stats> {
     let peer = session.peer_addr()?.ip();
     let mirror_ports = video.map(|_| session.setup_mirror()).transpose()?;
     let audio_ports = match opts.audio {
@@ -183,6 +189,10 @@ fn stream(session: &mut Session, opts: &Options, video: Option<&VideoConfig>) ->
         None => None,
     };
     println!("streaming (Ctrl+C to stop)");
+    tray::show(receiver, || {
+        println!("stopped in the panel");
+        STOP.store(true, Ordering::Relaxed);
+    });
     let start = Instant::now();
     let end = opts
         .time

@@ -9,6 +9,7 @@ mod discovery;
 mod heap_count;
 mod media;
 mod proto;
+mod tray;
 
 use std::path::PathBuf;
 use std::time::Duration;
