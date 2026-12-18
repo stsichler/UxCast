@@ -45,7 +45,7 @@ uxcast capture -t 5               # test capture and encoding, no receiver
 ```
 
 On Wayland the desktop asks once which screen to share.
-Options (size, frame rate, bit rate, codec, encoder, sources): `uxcast cast --help`.
+All commands and parameters: `uxcast --help`.
 
 ## Limitations
 

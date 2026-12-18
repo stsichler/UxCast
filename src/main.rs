@@ -15,12 +15,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use media::{AudioConfig, AudioSource, CodecChoice, Encoder, VideoConfig, VideoSource};
 
 #[derive(Parser)]
 #[command(version, about = "Stream the Linux desktop to a UxPlay receiver")]
+#[command(help_template = "{about}\n\n{usage-heading} {usage}{after-help}\n\nOptions:\n{options}")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -33,14 +34,27 @@ enum Command {
         /// Print JSON instead of a table
         #[arg(long)]
         json: bool,
-        /// How long to listen, in seconds
-        #[arg(short, long, default_value_t = 3.0)]
+        /// How long to listen
+        #[arg(short, long, value_name = "SECONDS", default_value_t = 3.0)]
         timeout: f64,
+    },
+    /// Stream screen and sound to a receiver until Ctrl+C
+    Cast {
+        /// Receiver name (as `scan` shows it) or HOST:PORT; default: the only usable receiver
+        receiver: Option<String>,
+        /// Stop after this time
+        #[arg(short, long, value_name = "SECONDS")]
+        time: Option<f64>,
+        #[command(flatten)]
+        media: MediaArgs,
+        /// Also write the sent video to this file (raw H.264/H.265)
+        #[arg(long, value_name = "FILE")]
+        dump: Option<PathBuf>,
     },
     /// Capture and encode without a receiver; print statistics
     Capture {
-        /// Run time in seconds
-        #[arg(short, long, default_value_t = 5.0)]
+        /// Run time
+        #[arg(short, long, value_name = "SECONDS", default_value_t = 5.0)]
         time: f64,
         #[command(flatten)]
         media: MediaArgs,
@@ -52,32 +66,19 @@ enum Command {
     Connect {
         /// Receiver name (as `scan` shows it) or HOST:PORT; default: the only usable receiver
         receiver: Option<String>,
-        /// How long to keep the session, in seconds
-        #[arg(long, default_value_t = 5.0)]
+        /// How long to keep the session
+        #[arg(long, value_name = "SECONDS", default_value_t = 5.0)]
         hold: f64,
-    },
-    /// Stream screen and sound to a receiver until Ctrl+C
-    Cast {
-        /// Receiver name (as `scan` shows it) or HOST:PORT; default: the only usable receiver
-        receiver: Option<String>,
-        /// Stop after this many seconds
-        #[arg(short, long)]
-        time: Option<f64>,
-        #[command(flatten)]
-        media: MediaArgs,
-        /// Also write the sent video to this file (raw H.264/H.265)
-        #[arg(long, value_name = "FILE")]
-        dump: Option<PathBuf>,
     },
 }
 
 #[derive(Args)]
 struct MediaArgs {
     /// Video source
-    #[arg(long, value_enum, default_value_t = VideoSource::Screen)]
+    #[arg(long, value_enum, value_name = "SOURCE", default_value_t = VideoSource::Screen)]
     video: VideoSource,
     /// Audio source
-    #[arg(long, value_enum, default_value_t = AudioSource::Monitor)]
+    #[arg(long, value_enum, value_name = "SOURCE", default_value_t = AudioSource::Monitor)]
     audio: AudioSource,
     /// No video
     #[arg(long, conflicts_with = "no_audio")]
@@ -85,7 +86,7 @@ struct MediaArgs {
     /// No audio
     #[arg(long)]
     no_audio: bool,
-    /// Video codec; auto: H.265 if the receiver accepts it and a hardware encoder works
+    /// Video codec; auto: H.265 if receiver and hardware encoder support it
     #[arg(long, value_enum, default_value_t = CodecChoice::Auto)]
     codec: CodecChoice,
     /// Video encoder
@@ -97,8 +98,8 @@ struct MediaArgs {
     /// Frames per second
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=60))]
     fps: u32,
-    /// Video bit rate in kbit/s
-    #[arg(long, default_value_t = 6000, value_parser = clap::value_parser!(u32).range(100..=50000))]
+    /// Video bit rate
+    #[arg(long, value_name = "KBIT/S", default_value_t = 6000, value_parser = clap::value_parser!(u32).range(100..=50000))]
     bitrate: u32,
 }
 
@@ -121,6 +122,53 @@ impl MediaArgs {
     }
 }
 
+const EXAMPLES: &str = "  uxcast scan                      List receivers
+  uxcast cast                      Stream to the only receiver
+  uxcast cast \"Living Room\" -t 60  Stream to this receiver for 60 s
+  uxcast cast TV --no-audio        Stream without sound
+";
+
+/// The command line; `uxcast --help` shows the parameters of all commands.
+fn cli() -> clap::Command {
+    Cli::command().after_help(overview())
+}
+
+fn overview() -> String {
+    let mut cli = Cli::command().disable_help_subcommand(true);
+    cli.build(); // completes the arguments
+    let media = MediaArgs::augment_args(clap::Command::new("media"))
+        .disable_help_flag(true)
+        .help_template("{options}");
+    let is_media = |arg: &clap::Arg| media.get_arguments().any(|m| m.get_id() == arg.get_id());
+    let mut text = String::from("Commands:\n");
+    for command in cli.get_subcommands() {
+        text += &format!("  {}", command.get_name());
+        for arg in command
+            .get_arguments()
+            .filter(|a| !is_media(a) && a.get_id() != "help")
+        {
+            let value = arg.get_value_names().map(|names| &names[0]);
+            text += &match (arg.get_short(), value) {
+                (Some(short), Some(value)) => format!(" [-{short} <{value}>]"),
+                _ if arg.is_positional() => format!(" {arg}"),
+                _ => format!(" [{arg}]"),
+            };
+        }
+        if command.get_arguments().any(is_media) {
+            text += " [MEDIA OPTIONS]";
+        }
+        let about = command.get_about().map(ToString::to_string);
+        text += &format!("\n          {}\n", about.unwrap_or_default());
+    }
+    let media = media.clone().render_help().to_string();
+    text +=
+        "\nRECEIVER is a name that `scan` shows, or HOST:PORT; default: the only usable receiver\n";
+    text += &format!("\nMedia options:\n{}\n", media.trim_end());
+    text += &format!("\nExamples:\n{EXAMPLES}");
+    text += "\nMore on a command: uxcast <COMMAND> --help";
+    text
+}
+
 fn parse_size(s: &str) -> Result<(u32, u32)> {
     let (w, h) = s.split_once('x').context("expected WIDTHxHEIGHT")?;
     let (w, h): (u32, u32) = (w.parse()?, h.parse()?);
@@ -133,7 +181,8 @@ fn parse_size(s: &str) -> Result<(u32, u32)> {
 }
 
 fn main() {
-    let code = match run(Cli::parse()) {
+    let cli = Cli::from_arg_matches(&cli().get_matches()).unwrap_or_else(|e| e.exit());
+    let code = match run(cli) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("Error: {e:?}");
@@ -209,4 +258,27 @@ fn cmd_scan(json: bool, timeout: f64) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_shows_the_parameters_of_all_commands() {
+        cli().debug_assert();
+        let help = cli().render_help().to_string();
+        let mut plain = Cli::command();
+        plain.build();
+        for command in plain.get_subcommands().filter(|c| c.get_name() != "help") {
+            assert!(help.contains(&format!("\n  {} ", command.get_name())));
+            for arg in command.get_arguments() {
+                let short = arg.get_short().map(|s| format!("[-{s} <"));
+                let shown = help.contains(&arg.to_string())
+                    || short.is_some_and(|short| help.contains(&short));
+                assert!(shown, "{arg} is missing");
+            }
+        }
+        assert!(help.contains("cast [RECEIVER] "));
+    }
 }
