@@ -1,21 +1,50 @@
+<img src="data/uxcast.svg" alt="" width="128" align="right">
+
 # UxCast
 
-Mirror the Linux desktop (screen and sound) to a [UxPlay](https://github.com/FDH2/UxPlay)
-AirPlay receiver, e.g. a Raspberry Pi on a TV.
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Linux-lightgrey.svg) ![Rust 1.96+](https://img.shields.io/badge/Rust-1.96%2B-blue.svg) ![Made with AI](https://img.shields.io/badge/Made%20with-AI-orange.svg)
 
-UxCast is not affiliated with or endorsed by Apple. It does not implement
-FairPlay, so **Apple TV and other Apple receivers do not work**, only UxPlay
-started with `-open` (an option for senders without FairPlay; not yet in
-upstream UxPlay).
+**Mirror your Linux desktop – picture and sound – to another Linux machine**,
+e.g. a Raspberry Pi on a TV. The receiver is
+[UxPlay](https://github.com/FDH2/UxPlay), the open-source AirPlay server.
+
+> **Made entirely with AI:** UxCast is vibe-coded – all of its code, tests and
+> documentation, and its icon, were written by [Claude](https://claude.ai)
+> (Anthropic), directed by its author.
+
+```console
+$ uxcast cast "Living Room"
+connecting to Living Room (192.0.2.10:7000)
+video: H.264 (vah264enc)
+streaming (Ctrl+C to stop)
+```
+
+## Receiver
+
+UxCast needs a UxPlay with the option `-open`, which accepts senders without
+Apple's FairPlay. It is not in upstream UxPlay yet; build the branch
+[`open-mode`](https://github.com/stsichler/UxPlay/tree/open-mode) and start it
+with:
+
+```sh
+uxplay -open
+```
+
+**Apple TV and other Apple receivers do not work**: they require FairPlay,
+which UxCast deliberately does not implement.
+
+On a Raspberry Pi 4 add `-srgb no`, otherwise 1080p plays at a few frames per
+second, and leave `-h265` off.
 
 ## Features
 
 - Screen: X11 or Wayland (via the desktop's ScreenCast portal), scaled to the
   output size with black bars, never stretched.
-- Sound: whatever the default output plays (PulseAudio/PipeWire monitor).
+- Sound: whatever the default output plays (PulseAudio or PipeWire).
 - Video: H.264, or H.265 if the receiver accepts it (UxPlay `-h265`) and a
   hardware encoder works. Encoders: NVIDIA NVENC, VA-API (Intel, AMD),
   x264, OpenH264.
+- Constant memory use: buffers are reused while streaming.
 - Icon in the panel while streaming, with a menu to stop. On GNOME and KDE with
   Wayland it is the desktop's own; elsewhere the panel must support
   StatusNotifier icons (most do). Icon themes can replace it (`uxcast-tray`).
@@ -23,16 +52,25 @@ upstream UxPlay).
 
 ## Requirements
 
-- GStreamer 1.24 or newer with the base, good, bad and ugly plugins
-  (`ximagesrc`, `pipewiresrc`, `pulsesrc`, an encoder).
-- On Wayland: `xdg-desktop-portal` with a backend for your desktop.
+- GStreamer 1.24 or newer with the base, good, bad and ugly plugins.
+- On Wayland: PipeWire with its GStreamer plugin, and `xdg-desktop-portal` with
+  a backend for your desktop that supports ScreenCast.
 - With VA-API: access to `/dev/udmabuf`, if possible; saves memory traffic.
-- Rust (to build).
+
+On Debian and Ubuntu:
+
+```sh
+sudo apt install gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-pipewire
+```
 
 ## Build
 
+Needs Rust 1.96 or newer, a C linker, `pkg-config` and the GStreamer
+development files (Debian and Ubuntu: `build-essential pkg-config
+libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`).
+
 ```sh
-cargo build --release
+cargo build --release    # creates target/release/uxcast
 ```
 
 ## Use
@@ -49,13 +87,25 @@ All commands and parameters: `uxcast --help`.
 
 ## Limitations
 
-- No password or PIN pairing, no FairPlay.
-- Sound is sent uncompressed (ALAC verbatim, about 1.4 Mbit/s).
-- Raspberry Pi 4: UxPlay cannot decode H.265 there in hardware; leave
-  `-h265` off. Start UxPlay with `-srgb no`, otherwise 1080p plays at a
-  few frames per second.
-- VA-API on GNOME/Wayland adds about 85 ms latency (x264: about 16 ms).
+- No password or PIN pairing.
+- Sound is sent uncompressed (about 1.4 Mbit/s).
+
+## Development
+
+```sh
+cargo test                        # needs neither network nor display
+scripts/check-env.sh              # checks tools and GStreamer elements
+```
+
+Issues and pull requests are welcome.
+
+**Packagers:** Distribution packages are a goal of this project. `Cargo.lock`
+is included (build with `--locked`), the icon is `data/uxcast.svg`. If
+something gets in your way, please open an issue.
 
 ## License
 
-GPL-3.0-or-later
+[GPL-3.0-or-later](LICENSE)
+
+UxCast is not affiliated with or endorsed by Apple. AirPlay and Apple TV are
+trademarks of Apple Inc.

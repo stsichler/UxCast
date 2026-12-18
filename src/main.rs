@@ -20,7 +20,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use media::{AudioConfig, AudioSource, CodecChoice, Encoder, VideoConfig, VideoSource};
 
 #[derive(Parser)]
-#[command(version, about = "Stream the Linux desktop to a UxPlay receiver")]
+#[command(version, about)]
 #[command(help_template = "{about}\n\n{usage-heading} {usage}{after-help}\n\nOptions:\n{options}")]
 struct Cli {
     #[command(subcommand)]

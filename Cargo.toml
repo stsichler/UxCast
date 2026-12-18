@@ -2,8 +2,13 @@
 name = "uxcast"
 version = "0.1.0"
 edition = "2024"
-description = "Stream the Linux desktop to a UxPlay receiver"
+rust-version = "1.96"
+description = "Mirror the Linux desktop (picture and sound) to a UxPlay receiver"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/stsichler/UxCast"
+readme = "README.md"
+keywords = ["airplay", "screencast", "mirroring", "uxplay", "wayland"]
+categories = ["command-line-utilities", "multimedia::video"]
 
 [dependencies]
 aes = "0.9"
