@@ -1,12 +1,18 @@
 //! Icon in the notification area of the taskbar. It belongs to a hidden
 //! window with a thread of its own. Without a taskbar nothing happens.
 
-use std::mem::{size_of, zeroed};
+use std::mem::{size_of, size_of_val, zeroed};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, KEY_READ, REG_DWORD, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey,
+    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
+};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetSystemMetricsForDpi,
     SetThreadDpiAwarenessContext,
@@ -117,6 +123,7 @@ fn run(title: String, stop: fn()) {
             return;
         }
         add(window);
+        std::thread::spawn(keep_visible);
         let mut message = zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             DispatchMessageW(&message);
@@ -179,6 +186,126 @@ fn add(window: HWND) {
         }
     }
     *shown = Shown::By(window as isize);
+}
+
+/// Where Windows 11 keeps the settings of each icon (not documented).
+const ICON_SETTINGS: &str = "Control Panel\\NotifyIconSettings";
+
+/// Show the icon on the taskbar itself: Windows 11 hides new icons behind an
+/// arrow, but the user should see that the screen is being sent. Changes
+/// nothing once the user has chosen.
+fn keep_visible() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    // The taskbar creates the settings when it sees an icon for the first time
+    for _ in 0..30 {
+        if let Some(settings) = find_settings(&exe) {
+            let name = wide("IsPromoted");
+            if number(&settings, "IsPromoted").is_none() {
+                let on = 1u32;
+                // SAFETY: zero-terminated strings; the size is that of `on`
+                unsafe {
+                    RegSetKeyValueW(
+                        HKEY_CURRENT_USER,
+                        wide(&settings).as_ptr(),
+                        name.as_ptr(),
+                        REG_DWORD,
+                        (&raw const on).cast(),
+                        size_of_val(&on) as u32,
+                    )
+                };
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Registry key with the settings of our icon.
+fn find_settings(exe: &Path) -> Option<String> {
+    let mut key = null_mut();
+    let path = wide(ICON_SETTINGS);
+    // SAFETY: zero-terminated string, valid pointer for the result
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) };
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    let entries = (0..).map_while(|index| {
+        let mut name = [0u16; 256]; // the longest name of a key
+        let mut len = name.len() as u32;
+        // SAFETY: open key; `len` is the buffer's size in characters
+        let rc = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                name.as_mut_ptr(),
+                &mut len,
+                null(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        (rc == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&name[..len as usize]))
+    });
+    let found = entries
+        .map(|name| format!("{ICON_SETTINGS}\\{name}"))
+        .find(|entry| {
+            number(entry, "UID") == Some(ICON_ID)
+                && text(entry, "ExecutablePath").is_some_and(|p| is_program(&p, exe))
+        });
+    // SAFETY: opened above, not used any more
+    unsafe { RegCloseKey(key) };
+    found
+}
+
+/// Whether a path from the settings means our program. Windows replaces the
+/// start of some paths, e.g. "C:\\Program Files", by a GUID in braces.
+fn is_program(path: &str, exe: &Path) -> bool {
+    if let Some((_, rest)) = path.strip_prefix('{').and_then(|p| p.split_once('}')) {
+        let exe = exe.to_string_lossy().to_lowercase();
+        return exe.ends_with(&rest.to_lowercase());
+    }
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    real(Path::new(path)).is_some_and(|p| Some(p) == real(exe))
+}
+
+fn number(key: &str, name: &str) -> Option<u32> {
+    let mut value = 0u32;
+    let mut size = size_of_val(&value) as u32;
+    // SAFETY: zero-terminated strings; `size` is the size of `value`
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut value).cast(),
+            &mut size,
+        )
+    };
+    (rc == ERROR_SUCCESS).then_some(value)
+}
+
+fn text(key: &str, name: &str) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut size = size_of_val(&buf) as u32;
+    // SAFETY: zero-terminated strings; `size` is the buffer's size in bytes
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    let chars = (size as usize / 2).saturating_sub(1); // without the zero
+    (rc == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..chars]))
 }
 
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {
@@ -271,6 +398,25 @@ mod tests {
         assert!(!icon.is_null());
         // SAFETY: created above
         unsafe { DestroyIcon(icon) };
+    }
+
+    #[test]
+    fn program_paths() {
+        let exe = std::env::current_exe().unwrap();
+        let path = exe.to_str().unwrap();
+        assert!(is_program(path, &exe));
+        assert!(is_program(&path.to_uppercase(), &exe));
+        assert!(!is_program("C:\\Windows\\explorer.exe", &exe));
+        let installed = Path::new("C:\\Program Files\\UxCast\\uxcast.exe");
+        let guid = "{6D809377-6AF0-444B-8957-A3773F02200E}";
+        assert!(is_program(
+            &format!("{guid}\\UxCast\\uxcast.exe"),
+            installed
+        ));
+        assert!(!is_program(
+            &format!("{guid}\\Other\\uxcast.exe"),
+            installed
+        ));
     }
 
     #[test]

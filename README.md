@@ -50,6 +50,7 @@ second, and leave `-h265` off.
 - Icon in the panel or taskbar while streaming, with a menu to stop. On GNOME and KDE with
   Wayland it is the desktop's own; elsewhere the panel must support
   StatusNotifier icons (most do). Icon themes can replace it (`uxcast-tray`).
+  On Windows 11 it stays visible unless you hide it in the taskbar settings.
 - Streams only to receivers you trust, see [Security](#security).
 - Ends cleanly when the receiver disappears.
 
