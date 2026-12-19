@@ -12,6 +12,7 @@ categories = ["command-line-utilities", "multimedia::video"]
 
 [dependencies]
 aes = "0.9"
+aes-gcm = "0.11"
 anyhow = "1"
 ashpd = { version = "0.12", default-features = false, features = ["async-std"] }
 clap = { version = "4.5", features = ["derive", "wrap_help"] }
@@ -25,9 +26,11 @@ gstreamer-app = "0.24"
 gstreamer-video = "0.24"
 libc = "0.2"
 mdns-sd = "0.23"
+num-bigint = "0.5"
 plist = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.11"
 sha2 = "0.11"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 zbus = { version = "5", default-features = false, features = ["async-io"] }

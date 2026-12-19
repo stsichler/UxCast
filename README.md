@@ -27,7 +27,7 @@ Apple's FairPlay. It is not in upstream UxPlay yet; build the branch
 with:
 
 ```sh
-uxplay -open
+uxplay -open -key          # add -pin to pair by PIN, see "Security"
 ```
 
 **Apple TV and other Apple receivers do not work**: they require FairPlay,
@@ -48,6 +48,7 @@ second, and leave `-h265` off.
 - Icon in the panel while streaming, with a menu to stop. On GNOME and KDE with
   Wayland it is the desktop's own; elsewhere the panel must support
   StatusNotifier icons (most do). Icon themes can replace it (`uxcast-tray`).
+- Streams only to receivers you trust, see [Security](#security).
 - Ends cleanly when the receiver disappears.
 
 ## Requirements
@@ -88,9 +89,31 @@ uxcast capture -t 5               # test capture and encoding, no receiver
 On Wayland the desktop asks once which screen to share.
 All commands and parameters: `uxcast --help`.
 
+## Security
+
+Picture and sound are encrypted. To make sure that they go to the right
+device, UxCast remembers the key of each receiver, as ssh does:
+
+- **New receiver:** UxCast asks for the PIN the receiver shows (UxPlay `-pin`),
+  otherwise whether you trust its key. On the receiver, `openssl pkey -in
+  ~/.uxplay.pem -noout -text_pub` prints the key to compare.
+- **Changed key:** UxCast refuses to connect. If you know the reason:
+  `uxcast forget "Living Room"`.
+- **Start UxPlay with `-key`.** Without it, anyone on the network can compute
+  the receiver's private key; UxCast warns about that. Other users of the
+  receiver should not read the key: `chmod 600 ~/.uxplay.pem`.
+- With `-pin -reg`, UxPlay accepts only paired senders. `-pin` applies to Apple
+  devices, too.
+
+Trusted receivers are in `~/.config/uxcast/known_receivers`. Scripts can use
+`--accept-new`, which trusts unknown receivers without asking.
+
+Not hidden: that you are streaming, how much, the picture size and your host
+name. Silence can be told from sound, and roughly how loud it is.
+
 ## Limitations
 
-- No password or PIN pairing.
+- No password (UxPlay `-pw`); use `-pin`.
 - Sound is sent uncompressed (about 1.4 Mbit/s).
 
 ## Development

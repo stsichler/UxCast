@@ -71,6 +71,25 @@ impl Rtsp {
         content_type: Option<&str>,
         body: &[u8],
     ) -> Result<Response> {
+        let r = self.send(method, url, content_type, body)?;
+        if r.status != 200 {
+            bail!(
+                "{method} {url}: receiver answered {} {}",
+                r.status,
+                r.reason
+            );
+        }
+        Ok(r)
+    }
+
+    /// Send a request and read the response, whatever its status.
+    pub fn send(
+        &mut self,
+        method: &str,
+        url: &str,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Result<Response> {
         self.cseq += 1;
         let mut head = format!(
             "{method} {url} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: {USER_AGENT}\r\n",
@@ -85,16 +104,8 @@ impl Rtsp {
         self.writer
             .write_all(&msg)
             .with_context(|| format!("{method} {url}: send failed"))?;
-        let r = read_response(&mut self.reader)
-            .with_context(|| format!("{method} {url}: no valid response"))?;
-        if r.status != 200 {
-            bail!(
-                "{method} {url}: receiver answered {} {}",
-                r.status,
-                r.reason
-            );
-        }
-        Ok(r)
+        read_response(&mut self.reader)
+            .with_context(|| format!("{method} {url}: no valid response"))
     }
 }
 

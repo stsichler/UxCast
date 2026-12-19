@@ -4,13 +4,14 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use ed25519_dalek::SigningKey;
 use plist::{Dictionary, Value};
 use sha2::{Digest, Sha512};
 
-use super::pairing;
-use super::random;
+use super::pairing::{self, Paired};
 use super::rtsp::{BINARY_PLIST, Rtsp};
 use super::timing::TimingServer;
+use super::{from_plist, random, to_plist};
 use crate::media::alac;
 
 /// Connecting and waiting for a reply; UxPlay answers within milliseconds.
@@ -24,12 +25,32 @@ const STREAM_AUDIO: u64 = 96;
 const CT_ALAC: u64 = 2;
 const AUDIO_FORMAT_ALAC_44100_16_2: u64 = 0x40000;
 
+const PIN_ATTEMPTS: usize = 3;
+/// Status flag (TXT `sf`): the receiver shows a PIN for pairing.
+const STATUS_PIN: u64 = 0x8;
+
+/// Decides whether a receiver is the one the user means.
+pub trait Trust {
+    /// Our key; a receiver recognizes us by it after PIN pairing.
+    fn own_key(&self) -> SigningKey;
+    /// Whether this is the receiver's known key; fails if it has another one.
+    fn is_known(&self, key: &[u8; 32]) -> Result<bool>;
+    /// Let the user decide about an unknown key; fails if they refuse.
+    fn confirm(&mut self, key: &[u8; 32]) -> Result<()>;
+    /// Ask the user for the PIN that the receiver shows.
+    fn ask_pin(&mut self) -> Result<String>;
+    /// The key is certain, by PIN.
+    fn remember(&mut self, key: &[u8; 32]);
+    /// Others can compute the receiver's private key.
+    fn warn_guessable(&mut self);
+}
+
 /// Where to connect.
 pub struct Target {
     pub name: String,
     pub addr: SocketAddr,
-    /// Receiver's Ed25519 key from mDNS (TXT `pk`); checked when pairing.
-    pub public_key: Option<[u8; 32]>,
+    /// `name` is only the address the user gave.
+    pub by_address: bool,
     /// AirPlay feature mask from mDNS, if known.
     pub features: Option<u64>,
 }
@@ -68,10 +89,11 @@ pub struct Session {
 }
 
 impl Session {
-    /// Connect, pair and send the first SETUP (keys and timing).
-    pub fn connect(target: &Target) -> Result<Self> {
-        let mut rtsp = Rtsp::connect(target.addr, TIMEOUT)?;
-        let paired = pairing::pair(&mut rtsp, target.public_key.as_ref())?;
+    /// Connect, make sure it is the right receiver and send the first SETUP
+    /// (keys and timing).
+    pub fn connect(target: &Target, trust: &mut dyn Trust) -> Result<Self> {
+        let (device_id, name) = identity();
+        let (mut rtsp, paired) = authenticate(target, trust, &device_id)?;
         let local = rtsp.local_addr()?.ip();
         let timing = TimingServer::start(local)?;
         let aes_iv: [u8; 16] = random();
@@ -81,7 +103,6 @@ impl Session {
         };
         let url = format!("rtsp://{host}/{}", u64::from_be_bytes(random()));
 
-        let (device_id, name) = identity();
         let mut d = Dictionary::new();
         d.insert("eiv".into(), Value::Data(aes_iv.to_vec()));
         d.insert("deviceID".into(), device_id.into());
@@ -91,7 +112,7 @@ impl Session {
         d.insert("timingProtocol".into(), "NTP".into());
         d.insert("timingPort".into(), u64::from(timing.port()).into());
         let r = rtsp.request("SETUP", &url, Some(BINARY_PLIST), &to_plist(d)?)?;
-        let reply = from_plist(&r.body)?;
+        let reply = from_plist(&r.body).context("SETUP")?;
         if get_u64(&reply, "timingPort").is_none() {
             bail!("SETUP: receiver did not accept the session (no timing port in reply)");
         }
@@ -153,7 +174,7 @@ impl Session {
         let r = self
             .rtsp
             .request("SETUP", &self.url, Some(BINARY_PLIST), &to_plist(d)?)?;
-        let reply = from_plist(&r.body)?;
+        let reply = from_plist(&r.body).context("SETUP")?;
         let streams = reply
             .get("streams")
             .and_then(Value::as_array)
@@ -191,16 +212,91 @@ impl Session {
     }
 }
 
-fn to_plist(d: Dictionary) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    plist::to_writer_binary(&mut out, &Value::Dictionary(d))?;
-    Ok(out)
+/// Connect and agree on a secret with the receiver the user means, and only
+/// with that one: everything else on the network is untrusted.
+fn authenticate(target: &Target, trust: &mut dyn Trust, device_id: &str) -> Result<(Rtsp, Paired)> {
+    let own = trust.own_key();
+    loop {
+        let mut rtsp = Rtsp::connect(target.addr, TIMEOUT)?;
+        let pin = wants_pin(&mut rtsp)?;
+        let id = receiver_id(&mut rtsp)?;
+        let key = pairing::receiver_key(&mut rtsp, &own)?;
+        let mut trusted = trust.is_known(&key)?;
+        if pin && !trusted {
+            pair_with_pin(&mut rtsp, trust, device_id, &key)?;
+            trusted = true;
+        }
+        let paired = match pairing::verify(&mut rtsp, &own, &key)? {
+            Some(p) => p,
+            None => {
+                pair_with_pin(&mut rtsp, trust, device_id, &key)?;
+                trusted = true;
+                pairing::verify(&mut rtsp, &own, &key)?
+                    .context("receiver does not accept our key, despite the PIN")?
+            }
+        };
+        if id.is_some_and(|id| pairing::is_guessable(&key, &id)) {
+            trust.warn_guessable();
+        }
+        if trusted {
+            return Ok((rtsp, paired));
+        }
+        // UxPlay drops silent connections: do not keep it waiting for the user
+        drop(rtsp);
+        trust.confirm(&key)?;
+    }
 }
 
-fn from_plist(body: &[u8]) -> Result<Dictionary> {
-    let v: Value = plist::from_bytes(body).context("SETUP: reply is not a plist")?;
-    v.into_dictionary()
-        .context("SETUP: reply is not a dictionary")
+fn pair_with_pin(
+    rtsp: &mut Rtsp,
+    trust: &mut dyn Trust,
+    device_id: &str,
+    key: &[u8; 32],
+) -> Result<()> {
+    for _ in 0..PIN_ATTEMPTS {
+        pairing::show_pin(rtsp)?;
+        let pin = trust.ask_pin()?;
+        match pairing::pair_with_pin(rtsp, &trust.own_key(), device_id, &pin)? {
+            Some(k) if k == *key => {
+                trust.remember(key);
+                return Ok(());
+            }
+            Some(_) => bail!("the receiver's key was replaced on the way: someone interferes"),
+            None => eprintln!("wrong PIN"),
+        }
+    }
+    bail!("PIN pairing failed")
+}
+
+/// Whether the receiver demands PIN pairing from new senders (UxPlay `-pin`).
+fn wants_pin(rtsp: &mut Rtsp) -> Result<bool> {
+    let mut d = Dictionary::new();
+    d.insert("qualifier".into(), Value::Array(vec!["txtRAOP".into()]));
+    let r = rtsp.send("GET", "/info", Some(BINARY_PLIST), &to_plist(d)?)?;
+    let reply = from_plist(&r.body).unwrap_or_default();
+    let txt = reply.get("txtRAOP").and_then(Value::as_data);
+    let flags = txt.and_then(|t| txt_value(t, "sf"));
+    let flags = flags.and_then(|f| u64::from_str_radix(f.trim_start_matches("0x"), 16).ok());
+    Ok(flags.is_some_and(|f| f & STATUS_PIN != 0))
+}
+
+fn receiver_id(rtsp: &mut Rtsp) -> Result<Option<String>> {
+    let r = rtsp.send("GET", "/info", None, &[])?;
+    let reply = from_plist(&r.body).unwrap_or_default();
+    let id = reply.get("deviceID").and_then(Value::as_string);
+    Ok(id.map(String::from))
+}
+
+/// A value from a DNS TXT record (strings `key=value`, each after its length).
+fn txt_value<'a>(mut txt: &'a [u8], key: &str) -> Option<&'a str> {
+    while let Some((&len, rest)) = txt.split_first() {
+        let (entry, rest) = rest.split_at_checked(len.into())?;
+        match std::str::from_utf8(entry).ok()?.split_once('=') {
+            Some((k, v)) if k == key => return Some(v),
+            _ => txt = rest,
+        }
+    }
+    None
 }
 
 fn get_u64(d: &Dictionary, key: &str) -> Option<u64> {
@@ -247,6 +343,88 @@ mod tests {
         assert_eq!(a.len(), 17);
         let first = u8::from_str_radix(&a[..2], 16).unwrap();
         assert_eq!(first & 0x03, 0x02);
+    }
+
+    #[test]
+    fn txt_records() {
+        let txt = b"\x05a=b=c\x00\x03key\x07sf=0x8c";
+        assert_eq!(txt_value(txt, "a"), Some("b=c"));
+        assert_eq!(txt_value(txt, "sf"), Some("0x8c"));
+        assert_eq!(txt_value(txt, "key"), None);
+        assert_eq!(txt_value(b"\x09sf=1", "sf"), None);
+    }
+
+    /// Knows one key; everything else fails the test.
+    struct OnlyKnows([u8; 32]);
+
+    impl Trust for OnlyKnows {
+        fn own_key(&self) -> SigningKey {
+            SigningKey::from_bytes(&[1; 32])
+        }
+        fn is_known(&self, key: &[u8; 32]) -> Result<bool> {
+            Ok(*key == self.0)
+        }
+        fn confirm(&mut self, _: &[u8; 32]) -> Result<()> {
+            panic!("asked the user")
+        }
+        fn ask_pin(&mut self) -> Result<String> {
+            panic!("asked for a PIN")
+        }
+        fn remember(&mut self, _: &[u8; 32]) {
+            panic!("trusted a key")
+        }
+        fn warn_guessable(&mut self) {}
+    }
+
+    /// Connect to a receiver that claims to have the known key but signs with
+    /// `signs_with`.
+    fn connect_to_claimed(known: &SigningKey, signs_with: SigningKey) -> Result<()> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let public = known.verifying_key().to_bytes();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut stream = BufReader::new(listener.accept().unwrap().0);
+            loop {
+                let (mut head, mut len) = (String::new(), 0);
+                while !head.ends_with("\r\n\r\n") {
+                    let start = head.len();
+                    if stream.read_line(&mut head).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    if let Some(n) = head[start..].strip_prefix("Content-Length: ") {
+                        len = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                stream.read_exact(&mut body).unwrap();
+                let reply = match head.split(' ').nth(1).unwrap() {
+                    "/pair-setup" => public.to_vec(),
+                    "/pair-verify" if body[0] == 1 => {
+                        pairing::tests::verify_reply(&signs_with, &body)
+                    }
+                    _ => Vec::new(),
+                };
+                let head = format!("RTSP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n", reply.len());
+                let reply = [head.as_bytes(), &reply].concat();
+                stream.get_mut().write_all(&reply).unwrap();
+            }
+        });
+        let target = Target {
+            name: "TV".into(),
+            addr,
+            by_address: false,
+            features: None,
+        };
+        authenticate(&target, &mut OnlyKnows(public), "0A:1B:2C:3D:4E:5F").map(drop)
+    }
+
+    #[test]
+    fn a_receiver_must_own_the_key_it_shows() {
+        let key = SigningKey::from_bytes(&[2; 32]);
+        connect_to_claimed(&key, key.clone()).unwrap();
+        let e = connect_to_claimed(&key, SigningKey::from_bytes(&[3; 32])).unwrap_err();
+        assert!(e.to_string().contains("signature"), "{e:?}");
     }
 
     #[test]

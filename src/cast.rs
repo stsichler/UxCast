@@ -48,6 +48,8 @@ fn exit_if_stuck() {
 
 pub struct Options<'a> {
     pub receiver: Option<&'a str>,
+    /// Trust an unknown receiver without asking.
+    pub accept_new: bool,
     pub time: Option<f64>,
     pub video: Option<&'a VideoConfig>,
     pub audio: Option<&'a AudioConfig>,
@@ -69,11 +71,11 @@ pub fn run(opts: &Options) -> Result<()> {
     if opts.video.is_none() && opts.audio.is_none() {
         bail!("nothing to stream");
     }
-    install_signal_handlers();
     let target = connect::resolve(opts.receiver)?;
     println!("connecting to {} ({})", target.name, target.addr);
     let video = opts.video.map(|v| video_config(v, &target)).transpose()?;
-    let mut session = Session::connect(&target)?;
+    let mut session = connect::open(&target, opts.accept_new)?;
+    install_signal_handlers(); // not earlier: Ctrl+C ends questions to the user
     let s = match stream(&mut session, &target.name, opts, video.as_ref()) {
         Ok(s) => s,
         Err(e) => {

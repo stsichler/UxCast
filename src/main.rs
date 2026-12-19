@@ -10,6 +10,7 @@ mod heap_count;
 mod media;
 mod proto;
 mod tray;
+mod trust;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -42,6 +43,9 @@ enum Command {
     Cast {
         /// Receiver name (as `scan` shows it) or HOST:PORT; default: the only usable receiver
         receiver: Option<String>,
+        /// Trust an unknown receiver without asking
+        #[arg(long)]
+        accept_new: bool,
         /// Stop after this time
         #[arg(short, long, value_name = "SECONDS")]
         time: Option<f64>,
@@ -62,10 +66,20 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         dump: Option<PathBuf>,
     },
+    /// List the receivers you trust
+    Known,
+    /// Forget the key of a receiver, e.g. after UxPlay was reinstalled
+    Forget {
+        /// Receiver name, as `known` shows it
+        name: String,
+    },
     /// Connect to a receiver, set up streams and disconnect again (protocol test)
     Connect {
         /// Receiver name (as `scan` shows it) or HOST:PORT; default: the only usable receiver
         receiver: Option<String>,
+        /// Trust an unknown receiver without asking
+        #[arg(long)]
+        accept_new: bool,
         /// How long to keep the session
         #[arg(long, value_name = "SECONDS", default_value_t = 5.0)]
         hold: f64,
@@ -208,14 +222,22 @@ fn run(cli: Cli) -> Result<()> {
             media.audio().as_ref(),
             dump.as_deref(),
         ),
-        Command::Connect { receiver, hold } => connect::run(receiver.as_deref(), hold),
+        Command::Known => trust::list(),
+        Command::Forget { name } => trust::forget(&name),
+        Command::Connect {
+            receiver,
+            hold,
+            accept_new,
+        } => connect::run(receiver.as_deref(), hold, accept_new),
         Command::Cast {
             receiver,
+            accept_new,
             time,
             media,
             dump,
         } => cast::run(&cast::Options {
             receiver: receiver.as_deref(),
+            accept_new,
             time,
             video: media.video().as_ref(),
             audio: media.audio().as_ref(),
@@ -271,7 +293,7 @@ mod tests {
         let mut plain = Cli::command();
         plain.build();
         for command in plain.get_subcommands().filter(|c| c.get_name() != "help") {
-            assert!(help.contains(&format!("\n  {} ", command.get_name())));
+            assert!(help.contains(&format!("\n  {}", command.get_name())));
             for arg in command.get_arguments() {
                 let short = arg.get_short().map(|s| format!("[-{s} <"));
                 let shown = help.contains(&arg.to_string())

@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::discovery::{self, Receiver};
 use crate::proto::{Session, Target};
+use crate::trust;
 
 const SCAN_TIME: Duration = Duration::from_secs(3);
 const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
@@ -17,7 +18,7 @@ pub fn resolve(spec: Option<&str>) -> Result<Target> {
         return Ok(Target {
             name: addr.to_string(),
             addr,
-            public_key: None,
+            by_address: true,
             features: None,
         });
     }
@@ -55,41 +56,24 @@ fn target(r: &Receiver) -> Result<Target> {
         .find(|a| a.is_ipv4())
         .or(r.addresses.first())
         .with_context(|| format!("no address for {}", r.name))?;
-    let public_key = match &r.public_key {
-        Some(hex) => Some(parse_key(hex).context("invalid pk in mDNS record")?),
-        None => None,
-    };
     Ok(Target {
         name: r.name.clone(),
         addr: SocketAddr::new(*ip, port),
-        public_key,
+        by_address: false,
         features: r.features,
     })
 }
 
-fn parse_key(hex: &str) -> Result<[u8; 32]> {
-    if hex.len() != 64 || !hex.is_ascii() {
-        bail!("expected 64 hex digits");
-    }
-    let mut key = [0u8; 32];
-    for (i, b) in key.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)?;
-    }
-    Ok(key)
+/// Connect to a receiver the user trusts.
+pub fn open(target: &Target, accept_new: bool) -> Result<Session> {
+    Session::connect(target, &mut trust::User::new(target, accept_new)?)
 }
 
-pub fn run(spec: Option<&str>, hold: f64) -> Result<()> {
+pub fn run(spec: Option<&str>, hold: f64, accept_new: bool) -> Result<()> {
     let target = resolve(spec)?;
     println!("connecting to {} ({})", target.name, target.addr);
-    let mut session = Session::connect(&target)?;
-    println!(
-        "paired{}, session set up",
-        if target.public_key.is_some() {
-            " (receiver key verified)"
-        } else {
-            " (receiver key not checked)"
-        }
-    );
+    let mut session = open(&target, accept_new)?;
+    println!("paired, session set up");
     let mirror = session.setup_mirror()?;
     println!("mirror stream: data port {}", mirror.data_port);
     let any = if session.peer_addr()?.is_ipv4() {
@@ -114,17 +98,4 @@ pub fn run(spec: Option<&str>, hold: f64) -> Result<()> {
     session.teardown()?;
     println!("torn down; receiver asked for our time {timing} times");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn key_hex() {
-        let k = parse_key(&"0f".repeat(32)).unwrap();
-        assert_eq!(k, [0x0f; 32]);
-        assert!(parse_key("0f").is_err());
-        assert!(parse_key(&"zz".repeat(32)).is_err());
-    }
 }
