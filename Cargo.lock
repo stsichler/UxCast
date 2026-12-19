@@ -2052,6 +2052,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "windows-sys 0.61.2",
  "x25519-dalek",
  "zbus",
 ]

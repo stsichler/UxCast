@@ -25,7 +25,11 @@ pub const FRAME_BUFFER: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum VideoSource {
-    /// The screen: Wayland in a Wayland session, else X11
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "The screen: Wayland in a Wayland session, else X11"
+    )]
+    #[cfg_attr(windows, doc = "The primary monitor")]
     Screen,
     /// X11 screen ($DISPLAY)
     #[cfg(target_os = "linux")]
@@ -95,9 +99,17 @@ pub enum CodecChoice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Encoder {
-    /// First one that works: nvenc, va, x264, openh264
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "First one that works: nvenc, va, x264, openh264"
+    )]
+    #[cfg_attr(windows, doc = "First one that works: nvenc, x264, openh264")]
     Auto,
-    /// NVIDIA NVENC (nvcudah264enc, nvcudah265enc)
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "NVIDIA NVENC (nvcudah264enc, nvcudah265enc)"
+    )]
+    #[cfg_attr(windows, doc = "NVIDIA NVENC (nvd3d11h264enc, nvd3d11h265enc)")]
     Nvenc,
     /// VA-API, e.g. Intel or AMD graphics (vah264enc, vah265enc)
     #[cfg(target_os = "linux")]
@@ -124,8 +136,14 @@ impl Encoder {
     /// GStreamer element for a codec; `None` if this encoder cannot do it.
     pub fn element(self, codec: Codec) -> Option<&'static str> {
         Some(match (self, codec) {
+            #[cfg(target_os = "linux")]
             (Encoder::Nvenc, Codec::H264) => "nvcudah264enc",
+            #[cfg(target_os = "linux")]
             (Encoder::Nvenc, Codec::H265) => "nvcudah265enc",
+            #[cfg(windows)]
+            (Encoder::Nvenc, Codec::H264) => "nvd3d11h264enc",
+            #[cfg(windows)]
+            (Encoder::Nvenc, Codec::H265) => "nvd3d11h265enc",
             #[cfg(target_os = "linux")]
             (Encoder::Va, Codec::H264) => "vah264enc",
             #[cfg(target_os = "linux")]
@@ -156,9 +174,16 @@ impl Encoder {
             Codec::H265 => "profile=main",
         };
         match self {
+            #[cfg(target_os = "linux")]
             Encoder::Nvenc => format!(
                 "{element} preset=p4 tune=ultra-low-latency rate-control=cbr \
                  zero-reorder-delay=true b-frames=0 aud=false bitrate={kbps} gop-size={gop} ! {caps},{profile}"
+            ),
+            // Same settings, older property names
+            #[cfg(windows)]
+            Encoder::Nvenc => format!(
+                "{element} preset=p4 tune=ultra-low-latency rc-mode=cbr \
+                 zerolatency=true bframes=0 aud=false bitrate={kbps} gop-size={gop} ! {caps},{profile}"
             ),
             #[cfg(target_os = "linux")]
             Encoder::Va => format!(

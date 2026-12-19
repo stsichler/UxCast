@@ -43,8 +43,15 @@ impl TimingServer {
                                 a.fetch_add(1, Ordering::Relaxed);
                             }
                         }
+                        // Windows reports an earlier reply's "port
+                        // unreachable" as ConnectionReset
                         Err(e)
-                            if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                            if matches!(
+                                e.kind(),
+                                ErrorKind::WouldBlock
+                                    | ErrorKind::TimedOut
+                                    | ErrorKind::ConnectionReset
+                            ) => {}
                         Err(e) => {
                             eprintln!("timing port: {e}");
                             break;

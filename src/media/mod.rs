@@ -17,6 +17,9 @@ mod h264;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
 mod platform;
+#[cfg(windows)]
+#[path = "windows/mod.rs"]
+mod platform;
 mod recycle;
 pub mod video;
 

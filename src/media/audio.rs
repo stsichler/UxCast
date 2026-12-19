@@ -14,7 +14,11 @@ const PENDING: usize = SAMPLE_RATE as usize / 2 * CHANNELS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum AudioSource {
-    /// System audio (monitor of the default output, PulseAudio/PipeWire)
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "System audio (monitor of the default output, PulseAudio/PipeWire)"
+    )]
+    #[cfg_attr(windows, doc = "System audio (what the default output plays)")]
     Monitor,
     /// 440 Hz sine tone
     Test,
