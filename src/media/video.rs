@@ -14,7 +14,7 @@ use gstreamer as gst;
 
 use super::h264;
 use super::portal::{self, ScreenCast};
-use super::{IMPORT, Pipeline, REPEAT, UPLOAD, element_exists, shared_pool};
+use super::{IMPORT, Pipeline, REPEAT, UPLOAD, element_exists, fill, shared_pool};
 
 /// Time the encoder gets to deliver its first frame before it counts as broken.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
@@ -180,6 +180,8 @@ pub struct VideoConfig {
     /// Output size; the picture is scaled to fit, with borders if needed.
     pub width: u32,
     pub height: u32,
+    /// Cut off what does not fit instead of adding borders.
+    pub fill: bool,
     pub fps: u32,
     pub bitrate_kbps: u32,
     /// Frames from one keyframe to the next.
@@ -194,6 +196,7 @@ impl Default for VideoConfig {
             encoder: Encoder::Auto,
             width: 1920,
             height: 1080,
+            fill: false,
             fps: 30,
             bitrate_kbps: 6000,
             keyframe_interval: 60,
@@ -256,7 +259,8 @@ impl VideoConfig {
         encoder: Encoder,
     ) -> String {
         let (w, h, fps) = (self.width, self.height, self.fps);
-        let scale = scale(w, h, encoder.input_caps());
+        let scale = scale(w, h, self.fill, encoder.input_caps());
+        let (crop, borders) = crop_and_borders(self.fill);
         let (convert, memory) = match path {
             Path::Cpu => (scale, ""),
             Path::Shared => (
@@ -268,7 +272,7 @@ impl VideoConfig {
             ),
             Path::Gpu => (
                 format!(
-                    "vapostproc name={IMPORT} add-borders=true \
+                    "{crop}vapostproc name={IMPORT} add-borders={borders} \
                      ! video/x-raw(memory:VAMemory),format=NV12,width={w},height={h},pixel-aspect-ratio=1/1"
                 ),
                 "(memory:VAMemory)",
@@ -322,11 +326,20 @@ impl VideoConfig {
     }
 }
 
+/// Pipeline part that crops the picture (see [`fill`]), and whether scaling
+/// adds borders. Not after cropping: it is exact only to a pixel.
+fn crop_and_borders(fill: bool) -> (String, bool) {
+    let crop = fill.then(|| format!("videocrop name={} ! ", fill::CROP));
+    (crop.unwrap_or_default(), !fill)
+}
+
 /// Scale to the output size without distortion: black bars fill the rest
-/// (left/right or top/bottom). Needs a correct pixel aspect ratio upstream.
-fn scale(width: u32, height: u32, extra_caps: &str) -> String {
+/// (left/right or top/bottom), or with `fill` the surplus is cut off. Needs a
+/// correct pixel aspect ratio upstream.
+fn scale(width: u32, height: u32, fill: bool, extra_caps: &str) -> String {
+    let (crop, borders) = crop_and_borders(fill);
     format!(
-        "videoscale add-borders=true ! videoconvert n-threads=0 \
+        "{crop}videoscale add-borders={borders} ! videoconvert n-threads=0 \
          ! video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1{extra_caps}"
     )
 }
@@ -382,6 +395,7 @@ impl VideoStream {
             bail!("no video encoder found (GStreamer: {})", names.join(", "));
         }
         let (src, mut cast) = cfg.source()?;
+        let fill = cfg.fill.then_some((cfg.width, cfg.height));
         let several = candidates.len() > 1;
         let mut error = None;
         for (codec, encoder) in candidates {
@@ -395,7 +409,7 @@ impl VideoStream {
                 ] {
                     let Some(src) = src else { continue };
                     let pipeline = cfg.pipeline(&src, path, repeat, codec, encoder);
-                    match Self::try_start(&pipeline, codec, encoder) {
+                    match Self::try_start(&pipeline, fill, codec, encoder) {
                         Ok(mut s) => {
                             s.cast = cast.take();
                             return Ok(s);
@@ -405,7 +419,7 @@ impl VideoStream {
                 }
             }
             let pipeline = cfg.pipeline(&src, Path::Cpu, repeat, codec, encoder);
-            match Self::try_start(&pipeline, codec, encoder) {
+            match Self::try_start(&pipeline, fill, codec, encoder) {
                 Ok(mut s) => {
                     s.cast = cast.take();
                     return Ok(s);
@@ -423,8 +437,13 @@ impl VideoStream {
         Err(error.expect("at least one candidate"))
     }
 
-    fn try_start(description: &str, codec: Codec, encoder: Encoder) -> Result<Self> {
-        let pipeline = Pipeline::start(description)?;
+    fn try_start(
+        description: &str,
+        fill: Option<(u32, u32)>,
+        codec: Codec,
+        encoder: Encoder,
+    ) -> Result<Self> {
+        let pipeline = Pipeline::start_filling(description, fill)?;
         let mut s = Self {
             pipeline,
             cast: None,
@@ -1035,7 +1054,7 @@ pub mod tests {
         let p = Pipeline::start(&format!(
             "videotestsrc num-buffers=1 pattern=white ! video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1 \
              ! {} ! appsink name=sink",
-            scale(320, 180, ",format=GRAY8")
+            scale(320, 180, false, ",format=GRAY8")
         ))
         .unwrap();
         let sample = p.pull(Duration::from_secs(5)).unwrap().unwrap();
@@ -1043,6 +1062,31 @@ pub mod tests {
         let stride = map.len() / 180;
         let px = |x: usize, y: usize| map[y * stride + x];
         [px(0, 90), px(160, 90), px(160, 0), px(160, 90)]
+    }
+
+    /// Only the surplus is cut off, equally on both sides: a white 16:9 part
+    /// in the middle of a black screen fills the output to its edges.
+    #[test]
+    fn filling_cuts_off_the_surplus() {
+        if missing("videocrop") || missing("videobox") {
+            return;
+        }
+        for (x, y) in [(0, 20), (40, 0), (0, 0)] {
+            let description = format!(
+                "videotestsrc num-buffers=1 pattern=white ! video/x-raw,format=BGRx,width=640,height=360 \
+                 ! videobox left=-{x} right=-{x} top=-{y} bottom=-{y} ! video/x-raw,format=BGRx \
+                 ! {} ! appsink name=sink",
+                scale(320, 180, true, ",format=GRAY8")
+            );
+            let p = Pipeline::start_filling(&description, Some((320, 180))).unwrap();
+            let sample = p.pull(Duration::from_secs(5)).unwrap().unwrap();
+            let map = sample.buffer().unwrap().map_readable().unwrap();
+            let stride = map.len() / 180;
+            for row in map.chunks(stride) {
+                let darkest = row[..320].iter().min().unwrap();
+                assert!(*darkest > 200, "{x}, {y}: black in the picture");
+            }
+        }
     }
 
     #[test]
@@ -1074,7 +1118,7 @@ pub mod tests {
         let src = "videotestsrc is-live=true ! video/x-raw,width=640,height=400,framerate=4/1 \
                    ! capssetter caps=video/x-raw,framerate=30/1";
         let pipeline = cfg.pipeline(src, Path::Cpu, true, Codec::H264, Encoder::X264);
-        let mut s = VideoStream::try_start(&pipeline, Codec::H264, Encoder::X264).unwrap();
+        let mut s = VideoStream::try_start(&pipeline, None, Codec::H264, Encoder::X264).unwrap();
         // scaling gets a buffer pool
         let repeat = s.pipeline.pipeline.by_name(REPEAT).unwrap();
         let pad = repeat.static_pad("sink").unwrap();
@@ -1112,6 +1156,7 @@ pub mod tests {
             encoder,
             width: 640,
             height: 360,
+            fill: false,
             fps: 30,
             bitrate_kbps: 1000,
             keyframe_interval: 15,

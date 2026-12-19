@@ -109,6 +109,9 @@ struct MediaArgs {
     /// Video size (the screen is scaled to fit)
     #[arg(long, value_name = "WxH", default_value = "1920x1080", value_parser = parse_size)]
     size: (u32, u32),
+    /// No black bars: cut off the edges of the screen that do not fit
+    #[arg(long)]
+    fill: bool,
     /// Frames per second
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=60))]
     fps: u32,
@@ -125,6 +128,7 @@ impl MediaArgs {
             encoder: self.encoder,
             width: self.size.0,
             height: self.size.1,
+            fill: self.fill,
             fps: self.fps,
             bitrate_kbps: self.bitrate,
             keyframe_interval: self.fps * 2,

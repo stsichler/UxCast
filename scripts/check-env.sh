@@ -25,7 +25,7 @@ for p in gstreamer-1.0 gstreamer-app-1.0 gstreamer-allocators-1.0 gstreamer-vide
 done
 
 echo "GStreamer elements:"
-for e in videotestsrc audiotestsrc ximagesrc pulsesrc videoconvert videoscale \
+for e in videotestsrc audiotestsrc ximagesrc pulsesrc videoconvert videoscale videocrop \
          audioconvert audioresample appsink appsrc x264enc avenc_aac; do
     gst-inspect-1.0 --exists "$e" && ok "$e" || fail "$e"
 done

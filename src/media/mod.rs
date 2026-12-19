@@ -10,6 +10,7 @@
 
 pub mod alac;
 mod audio;
+mod fill;
 mod h264;
 mod portal;
 mod recycle;
@@ -134,6 +135,12 @@ struct Pipeline {
 
 impl Pipeline {
     fn start(description: &str) -> Result<Self> {
+        Self::start_filling(description, None)
+    }
+
+    /// `fill`: output size whose shape the element [`fill::CROP`] gives to
+    /// the frames.
+    fn start_filling(description: &str, fill: Option<(u32, u32)>) -> Result<Self> {
         init()?;
         let pipeline = gst::parse::launch(description)
             .with_context(|| format!("invalid pipeline: {description}"))?
@@ -144,6 +151,10 @@ impl Pipeline {
             .by_name("sink")
             .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
             .ok_or_else(|| anyhow!("pipeline has no appsink named 'sink'"))?;
+        if let Some(output) = fill {
+            let crop = pipeline.by_name(fill::CROP).context("no crop element")?;
+            fill::install(&crop, output)?;
+        }
         if let Some(repeat) = pipeline.by_name(REPEAT) {
             offer_buffer_pool(&repeat.static_pad("sink").context("no sink pad")?);
         }
