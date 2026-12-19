@@ -5,7 +5,7 @@
 //! Reply (32 bytes): `80 d3 ..`, T1 at 8, receive time at 16, send time at 24.
 
 use std::io::ErrorKind;
-use std::net::{IpAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
@@ -16,6 +16,7 @@ use anyhow::{Context, Result};
 use crate::clock;
 
 pub struct TimingServer {
+    sock: Arc<UdpSocket>,
     port: u16,
     stop: Arc<AtomicBool>,
     answered: Arc<AtomicU64>,
@@ -25,21 +26,23 @@ pub struct TimingServer {
 impl TimingServer {
     pub fn start(bind: IpAddr) -> Result<Self> {
         let sock = UdpSocket::bind((bind, 0)).context("cannot open timing port")?;
+        let sock = Arc::new(sock);
         sock.set_read_timeout(Some(Duration::from_millis(200)))?;
         let port = sock.local_addr()?.port();
         let stop = Arc::new(AtomicBool::new(false));
         let answered = Arc::new(AtomicU64::new(0));
         let (s, a) = (stop.clone(), answered.clone());
+        let requests = sock.clone();
         let thread = std::thread::Builder::new()
             .name("timing".into())
             .spawn(move || {
                 let mut buf = [0u8; 128];
                 while !s.load(Ordering::Relaxed) {
-                    match sock.recv_from(&mut buf) {
+                    match requests.recv_from(&mut buf) {
                         Ok((n, from)) => {
                             let received = clock::ntp(clock::now());
                             let reply = reply(&buf[..n], received, clock::ntp(clock::now()));
-                            if reply.is_some_and(|r| sock.send_to(&r, from).is_ok()) {
+                            if reply.is_some_and(|r| requests.send_to(&r, from).is_ok()) {
                                 a.fetch_add(1, Ordering::Relaxed);
                             }
                         }
@@ -60,6 +63,7 @@ impl TimingServer {
                 }
             })?;
         Ok(Self {
+            sock,
             port,
             stop,
             answered,
@@ -69,6 +73,16 @@ impl TimingServer {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Send the receiver's timing port an empty packet, which it ignores. A
+    /// firewall on our side then takes its requests for replies and lets them
+    /// in; requests until then are lost, but soon repeated.
+    pub fn open_firewall(&self, receiver: SocketAddr) -> Result<()> {
+        self.sock
+            .send_to(&[], receiver)
+            .context("cannot send to the receiver's timing port")?;
+        Ok(())
     }
 
     /// Number of time requests answered.
@@ -118,6 +132,19 @@ mod tests {
         assert!(reply(&req[..31], 0, 0).is_none());
         req[1] = 0xd3;
         assert!(reply(&req, 0, 0).is_none());
+    }
+
+    #[test]
+    fn sends_first_from_the_timing_port() {
+        let server = TimingServer::start(Ipv4Addr::LOCALHOST.into()).unwrap();
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let timeout = Some(Duration::from_secs(2));
+        receiver.set_read_timeout(timeout).unwrap();
+        server
+            .open_firewall(receiver.local_addr().unwrap())
+            .unwrap();
+        let (n, from) = receiver.recv_from(&mut [0; 64]).unwrap();
+        assert_eq!((n, from.port()), (0, server.port()));
     }
 
     #[test]

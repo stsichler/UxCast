@@ -27,7 +27,6 @@ getrandom = "0.4"
 gstreamer = "0.24"
 gstreamer-app = "0.24"
 gstreamer-video = "0.24"
-mdns-sd = "0.23"
 num-bigint = "0.5"
 plist = "1"
 serde = { version = "1", features = ["derive"] }
@@ -41,12 +40,15 @@ ashpd = { version = "0.12", default-features = false, features = ["async-std"] }
 futures-util = { version = "0.3", default-features = false }
 gstreamer-allocators = { version = "0.24", features = ["v1_16"] }
 libc = "0.2"
+mdns-sd = "0.23"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_Dns",
     "Win32_Security",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",

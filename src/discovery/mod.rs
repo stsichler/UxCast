@@ -6,11 +6,19 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
-use mdns_sd::{ServiceDaemon, ServiceEvent};
+use anyhow::Result;
 use serde::Serialize;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::browse;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::browse;
 
 pub const AIRPLAY_SERVICE: &str = "_airplay._tcp.local.";
 pub const RAOP_SERVICE: &str = "_raop._tcp.local.";
@@ -119,33 +127,18 @@ pub fn parse_raop_txt(instance: &str, txt: &HashMap<String, String>) -> TxtInfo 
     }
 }
 
-/// Instance part of a full service name (`Name._airplay._tcp.local.` → `Name`).
-fn instance_name(fullname: &str, service: &str) -> String {
-    let inst = fullname
-        .strip_suffix(service)
-        .map(|s| s.trim_end_matches('.'))
-        .unwrap_or(fullname);
-    // undo DNS-SD escaping (`\.`, `\\`, `\064`)
-    let mut out = Vec::new();
-    let b = inst.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(u8::is_ascii_digit) {
-            let n: u32 = inst[i + 1..i + 4].parse().unwrap_or(0);
-            out.push(n.min(255) as u8);
-            i += 4;
-        } else if b[i] == b'\\' && i + 1 < b.len() {
-            out.push(b[i + 1]);
-            i += 2;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+/// One announced service, as `browse` returns it.
+struct Service {
+    /// [`AIRPLAY_SERVICE`] or [`RAOP_SERVICE`].
+    kind: &'static str,
+    instance: String,
+    host: String,
+    port: u16,
+    addresses: Vec<IpAddr>,
+    txt: HashMap<String, String>,
 }
 
-/// One resolved service, before merging.
+/// One service with its TXT record parsed, before merging.
 struct Found {
     service: &'static str,
     instance: String,
@@ -213,41 +206,19 @@ fn merge(found: Vec<Found>) -> Vec<Receiver> {
 
 /// Browse the LAN for `timeout` and return all receivers found.
 pub fn scan(timeout: Duration) -> Result<Vec<Receiver>> {
-    let daemon = ServiceDaemon::new().context("cannot start mDNS daemon")?;
-    let rx_airplay = daemon
-        .browse(AIRPLAY_SERVICE)
-        .context("mDNS browse failed")?;
-    let rx_raop = daemon.browse(RAOP_SERVICE).context("mDNS browse failed")?;
-
-    let deadline = Instant::now() + timeout;
-    let mut found = Vec::new();
-    // Both channels are drained in turns; short waits keep both responsive.
-    while Instant::now() < deadline {
-        for (service, rx) in [(AIRPLAY_SERVICE, &rx_airplay), (RAOP_SERVICE, &rx_raop)] {
-            let wait = deadline
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(50));
-            if let Ok(ServiceEvent::ServiceResolved(s)) = rx.recv_timeout(wait) {
-                let txt: HashMap<String, String> = s.txt_properties.clone().into_property_map_str();
-                let instance = instance_name(&s.fullname, service);
-                let info = if service == AIRPLAY_SERVICE {
-                    parse_airplay_txt(&txt)
-                } else {
-                    parse_raop_txt(&instance, &txt)
-                };
-                found.push(Found {
-                    service,
-                    instance,
-                    host: s.host.clone(),
-                    port: s.port,
-                    addresses: s.addresses.iter().map(|a| a.to_ip_addr()).collect(),
-                    txt: info,
-                });
-            }
-        }
-    }
-    let _ = daemon.shutdown();
-    Ok(merge(found))
+    let found = browse(timeout)?.into_iter().map(|s| Found {
+        txt: if s.kind == AIRPLAY_SERVICE {
+            parse_airplay_txt(&s.txt)
+        } else {
+            parse_raop_txt(&s.instance, &s.txt)
+        },
+        service: s.kind,
+        instance: s.instance,
+        host: s.host,
+        port: s.port,
+        addresses: s.addresses,
+    });
+    Ok(merge(found.collect()))
 }
 
 #[cfg(test)]
@@ -342,22 +313,6 @@ mod tests {
         assert_eq!(i.device_id.as_deref(), Some("0a:1b:2c:3d:4e:5f"));
         assert_eq!(i.features, Some(0x527F_FEE6));
         assert_eq!(i.model.as_deref(), Some("AppleTV3,2"));
-    }
-
-    #[test]
-    fn instance_name_unescapes() {
-        assert_eq!(
-            instance_name("0A1B2C3D4E5F\\064TV._raop._tcp.local.", RAOP_SERVICE),
-            "0A1B2C3D4E5F@TV"
-        );
-        assert_eq!(
-            instance_name("A\\.B._airplay._tcp.local.", AIRPLAY_SERVICE),
-            "A.B"
-        );
-        assert_eq!(
-            instance_name("TV._airplay._tcp.local.", AIRPLAY_SERVICE),
-            "TV"
-        );
     }
 
     fn found(service: &'static str, instance: &str, port: u16, txt: TxtInfo) -> Found {

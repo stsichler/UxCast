@@ -74,8 +74,6 @@ On Windows 11 (64 bit):
 
 - [GStreamer](https://gstreamer.freedesktop.org/download/) (MSVC, tested with
   1.28), with its `bin` folder in `PATH`.
-- Allow UxCast in the firewall when Windows asks: the receiver sends requests
-  for the time and for lost sound.
 
 ## Build
 

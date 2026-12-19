@@ -114,9 +114,12 @@ impl Session {
         d.insert("timingPort".into(), u64::from(timing.port()).into());
         let r = rtsp.request("SETUP", &url, Some(BINARY_PLIST), &to_plist(d)?)?;
         let reply = from_plist(&r.body).context("SETUP")?;
-        if get_u64(&reply, "timingPort").is_none() {
+        let Ok(timing_port) = port(&reply, "timingPort") else {
             bail!("SETUP: receiver did not accept the session (no timing port in reply)");
-        }
+        };
+        let mut receiver = rtsp.peer_addr()?;
+        receiver.set_port(timing_port);
+        timing.open_firewall(receiver)?;
         Ok(Self {
             rtsp,
             timing,
