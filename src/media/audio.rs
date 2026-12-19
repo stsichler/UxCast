@@ -2,12 +2,11 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::ValueEnum;
 
-use super::Pipeline;
 use super::alac::{CHANNELS, FRAME_SAMPLES, SAMPLE_RATE, Samples};
-use super::platform::SYSTEM_AUDIO;
+use super::backend;
 
 /// Room for pending samples (0.5 s), far more than one capture buffer.
 const PENDING: usize = SAMPLE_RATE as usize / 2 * CHANNELS;
@@ -29,22 +28,6 @@ pub struct AudioConfig {
     pub source: AudioSource,
 }
 
-impl AudioConfig {
-    fn pipeline(&self) -> String {
-        let src = match self.source {
-            AudioSource::Monitor => SYSTEM_AUDIO,
-            AudioSource::Test => {
-                "audiotestsrc is-live=true wave=sine freq=440 volume=0.2 samplesperbuffer=441"
-            }
-        };
-        format!(
-            "{src} ! audioconvert ! audioresample \
-             ! audio/x-raw,format=S16LE,rate={SAMPLE_RATE},channels={CHANNELS},layout=interleaved \
-             ! appsink name=sink sync=false max-buffers=100 drop=false"
-        )
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct AudioFrame {
     pub samples: Samples,
@@ -55,7 +38,7 @@ pub struct AudioFrame {
 }
 
 pub struct AudioStream {
-    pipeline: Pipeline,
+    source: backend::Audio,
     pending: Vec<i16>,
     /// Capture time of `pending[0]`.
     pending_time: Duration,
@@ -69,7 +52,7 @@ fn samples_duration(samples_per_channel: usize) -> Duration {
 impl AudioStream {
     pub fn start(cfg: &AudioConfig) -> Result<Self> {
         Ok(Self {
-            pipeline: Pipeline::start(&cfg.pipeline())?,
+            source: backend::Audio::start(cfg)?,
             pending: Vec::with_capacity(PENDING),
             pending_time: Duration::ZERO,
             position: 0,
@@ -80,20 +63,16 @@ impl AudioStream {
     pub fn next(&mut self, timeout: Duration) -> Result<Option<AudioFrame>> {
         const LEN: usize = FRAME_SAMPLES * CHANNELS;
         while self.pending.len() < LEN {
-            let Some(sample) = self.pipeline.pull(timeout)? else {
+            let Some(unit) = self.source.next(timeout)? else {
                 return Ok(None);
             };
-            let buffer = sample.buffer().context("audio sample without buffer")?;
-            let time = self
-                .pipeline
-                .clock_time(&sample)
-                .context("audio buffer without timestamp")?;
             // follow the clock: re-anchor the pending samples on each buffer
-            self.pending_time =
-                time.saturating_sub(samples_duration(self.pending.len() / CHANNELS));
-            let map = buffer.map_readable()?;
+            self.pending_time = unit
+                .time
+                .saturating_sub(samples_duration(self.pending.len() / CHANNELS));
             self.pending.extend(
-                map.chunks_exact(2)
+                unit.data()?
+                    .chunks_exact(2)
                     .map(|b| i16::from_le_bytes([b[0], b[1]])),
             );
         }

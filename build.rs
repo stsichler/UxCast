@@ -1,5 +1,5 @@
 //! Linux: exports the functions of `va_buffers.rs` and `memdup.rs` in
-//! `src/media/linux` from the executable, so that GStreamer calls them instead
+//! `src/media/gst/linux` from the executable, so that GStreamer calls them instead
 //! of the originals.
 
 fn main() {

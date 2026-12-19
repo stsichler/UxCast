@@ -305,7 +305,7 @@ mod tests {
     /// Parse like UxPlay (raop_rtp_mirror.c, codec packet with `hvc1`).
     #[test]
     fn hvc1_sample_entry_as_uxplay_reads_it() {
-        let hvcc = crate::media::video::tests::hvcc();
+        let hvcc = crate::media::bitstream::tests::hvcc();
         let p = codec_payload(Codec::H265, &hvcc, 640, 360).unwrap();
         assert_eq!(&p[4..8], b"hvc1");
         assert_eq!(
