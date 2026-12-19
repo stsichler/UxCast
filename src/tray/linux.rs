@@ -32,6 +32,9 @@ pub fn show(receiver: &str, stop: fn()) {
     });
 }
 
+/// Nothing to do: panels remove the icon when the process ends.
+pub fn hide() {}
+
 /// Whether the desktop itself shows an icon for the screen cast. Only
 /// screen casts through the portal (Wayland) are known to the desktop.
 fn has_own_icon(wayland: bool, desktop: &str) -> bool {

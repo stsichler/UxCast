@@ -3,21 +3,19 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::show;
+pub use linux::{hide, show};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::show;
+pub use windows::{hide, show};
 
 /// Width, height, ARGB pixels (big endian).
-#[cfg_attr(windows, allow(dead_code))] // until the Windows icon is done
 type Pixmap = (i32, i32, Vec<u8>);
 
 /// The usual sign for casting (a screen with radio waves), white on the orange
 /// GNOME uses for screen sharing; visible on light and dark panels. Based on
 /// `screen-shared-symbolic` from the Adwaita icon theme by the GNOME Project
 /// (LGPL-3.0 or CC-BY-SA), <https://www.gnome.org>.
-#[cfg_attr(windows, allow(dead_code))]
 fn icon(size: i32) -> Pixmap {
     const ORANGE: [u8; 3] = [0xff, 0x78, 0x00];
     const SAMPLES: i32 = 4;

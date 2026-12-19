@@ -1,4 +1,4 @@
-//! uxcast - stream the Linux desktop to a UxPlay receiver.
+//! uxcast - stream the Linux or Windows desktop to a UxPlay receiver.
 
 mod capture;
 mod cast;

@@ -2,10 +2,10 @@
 
 # UxCast
 
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Linux-lightgrey.svg) ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-blue.svg) ![Made with AI](https://img.shields.io/badge/Made%20with-AI-orange.svg)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-lightgrey.svg) ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-blue.svg) ![Made with AI](https://img.shields.io/badge/Made%20with-AI-orange.svg)
 
-**Mirror your Linux desktop – picture and sound – to another Linux machine**,
-e.g. a Raspberry Pi on a TV. The receiver is
+**Mirror your Linux or Windows desktop – picture and sound – to a Linux
+machine**, e.g. a Raspberry Pi on a TV. The receiver is
 [UxPlay](https://github.com/FDH2/UxPlay), the open-source AirPlay server.
 
 > **Made entirely with AI:** UxCast is vibe-coded – all of its code, tests and
@@ -38,16 +38,16 @@ second, and leave `-h265` off.
 
 ## Features
 
-- Screen: X11 or Wayland (via the desktop's ScreenCast portal), scaled to the
-  output size with black bars. Without bars: `--zoom fill` cuts off the edges
+- Screen: X11, Wayland (via the desktop's ScreenCast portal) or the primary
+  monitor on Windows, scaled to the output size with black bars. Without bars: `--zoom fill` cuts off the edges
   (good for films on a 16:10 screen), `--zoom stretch` distorts the picture.
-- Sound: whatever the default output plays (PulseAudio or PipeWire), compressed
-  without loss.
+- Sound: whatever the default output plays (PulseAudio, PipeWire or
+  Windows), compressed without loss.
 - Video: H.264, or H.265 if the receiver accepts it (UxPlay `-h265`) and a
-  hardware encoder works. Encoders: NVIDIA NVENC, VA-API (Intel, AMD),
-  x264, OpenH264.
-- Constant memory use: buffers are reused while streaming.
-- Icon in the panel while streaming, with a menu to stop. On GNOME and KDE with
+  hardware encoder works. Encoders: NVIDIA NVENC, VA-API (Intel, AMD; Linux),
+  Quick Sync (Intel) and Media Foundation (AMD) on Windows, x264, OpenH264.
+- Constant memory use: buffers are created at the start and then reused.
+- Icon in the panel or taskbar while streaming, with a menu to stop. On GNOME and KDE with
   Wayland it is the desktop's own; elsewhere the panel must support
   StatusNotifier icons (most do). Icon themes can replace it (`uxcast-tray`).
 - Streams only to receivers you trust, see [Security](#security).
@@ -68,12 +68,20 @@ On Debian and Ubuntu:
 sudo apt install gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-pipewire
 ```
 
+On Windows 11 (64 bit):
+
+- [GStreamer](https://gstreamer.freedesktop.org/download/) (MSVC, tested with
+  1.28), with its `bin` folder in `PATH`.
+- Allow UxCast in the firewall when Windows asks: the receiver sends requests
+  for the time and for lost sound.
+
 ## Build
 
 Needs Rust 1.85 or newer (Ubuntu 24.04: `rustc-1.85`, `cargo-1.85`), a C
 linker, `pkg-config` and the GStreamer development files (Debian and Ubuntu:
 `build-essential pkg-config libgstreamer1.0-dev
-libgstreamer-plugins-base1.0-dev`).
+libgstreamer-plugins-base1.0-dev`; Windows: Visual Studio Build Tools, and
+GStreamer's `lib\pkgconfig` in `PKG_CONFIG_PATH`).
 
 ```sh
 cargo build --release    # creates target/release/uxcast
@@ -107,7 +115,8 @@ device, UxCast remembers the key of each receiver, as ssh does:
 - With `-pin -reg`, UxPlay accepts only paired senders. `-pin` applies to Apple
   devices, too.
 
-Trusted receivers are in `~/.config/uxcast/known_receivers`. Scripts can use
+Trusted receivers are in `~/.config/uxcast/known_receivers` (Windows:
+`%APPDATA%\uxcast\known_receivers`). Scripts can use
 `--accept-new`, which trusts unknown receivers without asking.
 
 Not hidden: that you are streaming, how much, the picture size and your host

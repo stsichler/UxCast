@@ -257,6 +257,7 @@ fn stream(
             }
         }
         STOP.store(true, Ordering::Relaxed);
+        tray::hide();
         exit_if_stuck();
         let mut stats = Stats {
             seconds: start.elapsed().as_secs_f64(),
