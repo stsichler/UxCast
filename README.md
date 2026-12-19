@@ -45,7 +45,8 @@ second, and leave `-h265` off.
   Windows), compressed without loss.
 - Video: H.264, or H.265 if the receiver accepts it (UxPlay `-h265`) and a
   hardware encoder works. Encoders: NVIDIA NVENC, VA-API (Intel, AMD; Linux),
-  Quick Sync (Intel) and Media Foundation (AMD) on Windows, x264, OpenH264.
+  Quick Sync (Intel) and Media Foundation (AMD) on Windows; in software x264
+  and OpenH264 (Linux) or the encoder of Windows.
 - Constant memory use: buffers are created at the start and then reused.
 - Icon in the panel or taskbar while streaming, with a menu to stop. On GNOME and KDE with
   Wayland it is the desktop's own; elsewhere the panel must support
@@ -60,7 +61,7 @@ second, and leave `-h265` off.
 - On Wayland: PipeWire with its GStreamer plugin, and `xdg-desktop-portal` with
   a backend for your desktop that supports ScreenCast.
 - Optional: a GPU that encodes video with NVENC or VA-API. Without one the CPU
-  does it (x264 or OpenH264).
+  does it (x264 or OpenH264; on Windows its own encoder).
 - Optional, for VA-API: access to `/dev/udmabuf`; saves memory traffic.
 
 On Debian and Ubuntu:
@@ -87,6 +88,9 @@ GStreamer's `lib\pkgconfig` in `PKG_CONFIG_PATH`).
 ```sh
 cargo build --release    # creates target/release/uxcast
 ```
+
+On Windows, `--features software-encoders` adds x264 and OpenH264. Releases
+leave them out because of patents.
 
 ## Use
 

@@ -31,7 +31,14 @@ pub enum Encoder {
         target_os = "linux",
         doc = "First one that works: nvenc, va, x264, openh264"
     )]
-    #[cfg_attr(windows, doc = "First one that works: nvenc, qsv, mf, x264, openh264")]
+    #[cfg_attr(
+        all(windows, software_encoders),
+        doc = "First one that works: nvenc, qsv, mf, x264, openh264"
+    )]
+    #[cfg_attr(
+        all(windows, not(software_encoders)),
+        doc = "First one that works: nvenc, qsv, mf"
+    )]
     Auto,
     #[cfg_attr(
         target_os = "linux",
@@ -45,13 +52,15 @@ pub enum Encoder {
     /// Intel Quick Sync Video (qsvh264enc, qsvh265enc)
     #[cfg(windows)]
     Qsv,
-    /// Media Foundation: the graphics driver's encoder, e.g. AMD (mfh264enc,
-    /// mfh265enc)
+    /// Media Foundation: the graphics driver's encoder, e.g. AMD, or else the
+    /// one of Windows (software, H.264 only) (mfh264enc, mfh265enc)
     #[cfg(windows)]
     Mf,
     /// x264 (software, H.264 only)
+    #[cfg(software_encoders)]
     X264,
     /// OpenH264 (software, H.264 only, baseline profile)
+    #[cfg(software_encoders)]
     Openh264,
 }
 
@@ -64,12 +73,30 @@ impl Encoder {
         Encoder::Qsv,
         #[cfg(windows)]
         Encoder::Mf,
+        #[cfg(software_encoders)]
         Encoder::X264,
+        #[cfg(software_encoders)]
         Encoder::Openh264,
     ];
 
     pub fn is_hardware(self) -> bool {
-        !matches!(self, Encoder::Auto | Encoder::X264 | Encoder::Openh264)
+        match self {
+            Encoder::Auto => false,
+            #[cfg(software_encoders)]
+            Encoder::X264 | Encoder::Openh264 => false,
+            _ => true,
+        }
+    }
+
+    /// Whether this is the software encoder of Windows, which Media Foundation
+    /// offers if the graphics driver has none.
+    fn is_from_windows(self, codec: Codec) -> bool {
+        let name = self.name(codec);
+        let software = |f: gst::ElementFactory| {
+            let class = f.metadata("klass");
+            class.is_some_and(|c| !c.contains("Hardware"))
+        };
+        name.starts_with("mf") && gst::ElementFactory::find(name).is_some_and(software)
     }
 
     pub fn supports(self, codec: Codec) -> bool {
@@ -104,7 +131,9 @@ impl Encoder {
             (Encoder::Mf, Codec::H264) => "mfh264enc",
             #[cfg(windows)]
             (Encoder::Mf, Codec::H265) => "mfh265enc",
+            #[cfg(software_encoders)]
             (Encoder::X264, Codec::H264) => "x264enc",
+            #[cfg(software_encoders)]
             (Encoder::Openh264, Codec::H264) => "openh264enc",
             _ => return None,
         })
@@ -157,10 +186,12 @@ impl Encoder {
                 "{element} rc-mode=cbr low-latency=true ref=1 \
                  bitrate={kbps} gop-size={gop} ! {caps},{profile}"
             ),
+            #[cfg(software_encoders)]
             Encoder::X264 => format!(
                 "x264enc tune=zerolatency speed-preset=veryfast bframes=0 aud=false \
                  bitrate={kbps} key-int-max={gop} ! {caps},{profile}"
             ),
+            #[cfg(software_encoders)]
             Encoder::Openh264 => format!(
                 "openh264enc usage-type=screen rate-control=bitrate complexity=low \
                  bitrate={} gop-size={gop} ! {caps}",
@@ -272,6 +303,8 @@ pub fn open(cfg: &VideoConfig) -> Result<(Capture, Vec<Attempt>)> {
         .iter()
         .copied()
         .filter(|(c, e)| element_exists(e.name(*c)))
+        // too slow in software
+        .filter(|(c, e)| *c != Codec::H265 || !e.is_from_windows(*c))
         .collect();
     #[cfg(windows)]
     let candidates = without_needless_mf(candidates);
@@ -291,8 +324,10 @@ pub fn open(cfg: &VideoConfig) -> Result<(Capture, Vec<Attempt>)> {
                 warning,
             })
         };
-        for (route, warning) in platform::gpu_routes(cfg, &src, screen.as_ref(), encoder) {
-            add(&route, warning.to_owned());
+        if !encoder.is_from_windows(codec) {
+            for (route, warning) in platform::gpu_routes(cfg, &src, screen.as_ref(), encoder) {
+                add(&route, warning.to_owned());
+            }
         }
         add(
             &Route::system_memory(cfg, &src, encoder),
@@ -429,6 +464,7 @@ mod tests {
         HARDWARE.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(software_encoders)]
     #[test]
     fn no_heap_operations_while_streaming() {
         if missing("x264enc") {
@@ -486,7 +522,9 @@ mod tests {
     #[test]
     fn codec_data_like_gstreamer() {
         check_codec_data(&[
+            #[cfg(software_encoders)]
             (Codec::H264, Encoder::X264, "h264parse"),
+            #[cfg(software_encoders)]
             (Codec::H264, Encoder::Openh264, "h264parse"),
             (Codec::H264, Encoder::Nvenc, "h264parse"),
             (Codec::H265, Encoder::Nvenc, "h265parse"),
@@ -553,6 +591,10 @@ mod tests {
         const HARDWARE: &[Encoder] = &[Encoder::Nvenc, Encoder::Va];
         #[cfg(windows)]
         const HARDWARE: &[Encoder] = &[Encoder::Nvenc, Encoder::Qsv, Encoder::Mf];
+        #[cfg(software_encoders)]
+        const SOFTWARE: &[Encoder] = &[Encoder::X264, Encoder::Openh264];
+        #[cfg(not(software_encoders))]
+        const SOFTWARE: &[Encoder] = &[];
         let with = |codec| move |&e| (codec, e);
         let cfg = |codec, encoder| VideoConfig {
             codec,
@@ -562,17 +604,14 @@ mod tests {
         let auto = cfg(CodecChoice::Auto, Encoder::Auto).candidates().unwrap();
         let expected: Vec<_> = (HARDWARE.iter().map(with(Codec::H265)))
             .chain(HARDWARE.iter().map(with(Codec::H264)))
-            .chain([
-                (Codec::H264, Encoder::X264),
-                (Codec::H264, Encoder::Openh264),
-            ])
+            .chain(SOFTWARE.iter().map(with(Codec::H264)))
             .collect();
         assert_eq!(auto, expected);
-        assert_eq!(
-            cfg(CodecChoice::Auto, Encoder::X264).candidates().unwrap(),
-            [(Codec::H264, Encoder::X264)]
-        );
-        assert!(cfg(CodecChoice::H265, Encoder::X264).candidates().is_err());
+        for &e in SOFTWARE {
+            let auto = cfg(CodecChoice::Auto, e).candidates().unwrap();
+            assert_eq!(auto, [(Codec::H264, e)]);
+            assert!(cfg(CodecChoice::H265, e).candidates().is_err());
+        }
         let h265: Vec<_> = HARDWARE.iter().map(with(Codec::H265)).collect();
         assert_eq!(
             cfg(CodecChoice::H265, Encoder::Auto).candidates().unwrap(),
@@ -660,6 +699,7 @@ mod tests {
 
     /// A source that sends 4 frames per second, like a Wayland screen with
     /// few changes, still gives 30.
+    #[cfg(software_encoders)]
     #[test]
     fn repeats_frames_of_a_slow_source() {
         if missing("x264enc") {
@@ -784,11 +824,13 @@ mod tests {
         }
     }
 
+    #[cfg(software_encoders)]
     #[test]
     fn x264_test_pattern() {
         check_stream(Codec::H264, Encoder::X264);
     }
 
+    #[cfg(software_encoders)]
     #[test]
     fn openh264_test_pattern() {
         check_stream(Codec::H264, Encoder::Openh264);

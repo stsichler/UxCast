@@ -10,6 +10,12 @@ readme = "README.md"
 keywords = ["airplay", "screencast", "mirroring", "uxplay", "wayland"]
 categories = ["command-line-utilities", "multimedia::video"]
 
+[features]
+# Windows: also use x264 and OpenH264 if GStreamer has them. Releases leave
+# them out (patents); Windows brings its own software encoder. Always on for
+# Linux, where they come from the distribution.
+software-encoders = []
+
 [dependencies]
 aes = "0.9"
 aes-gcm = "0.11"
