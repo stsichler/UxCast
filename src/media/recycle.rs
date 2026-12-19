@@ -170,27 +170,6 @@ glib::wrapper! {
     pub struct Recycler(ObjectSubclass<imp::Recycler>) @extends gst::Allocator, gst::Object;
 }
 
-/// Replaces GStreamer's function of this name, with which NVENC encoders copy
-/// each frame into new memory without asking the allocator. The executable
-/// exports it (see `build.rs`), and the dynamic linker prefers it.
-///
-/// # Safety
-/// `data` points to `size` bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gst_buffer_new_memdup(
-    data: glib::ffi::gconstpointer,
-    size: usize,
-) -> *mut ffi::GstBuffer {
-    // SAFETY: plain calls; the new buffer has room for `size` bytes
-    unsafe {
-        let buffer = ffi::gst_buffer_new_allocate(ptr::null_mut(), size, ptr::null_mut());
-        if !buffer.is_null() && size > 0 {
-            ffi::gst_buffer_fill(buffer, 0, data, size);
-        }
-        buffer
-    }
-}
-
 /// Make all of GStreamer reuse its buffers in system memory.
 pub fn install() {
     static ONCE: Once = Once::new();
@@ -227,18 +206,6 @@ mod tests {
         assert_eq!(class(1 << 20), Some(1 << 20));
         assert_eq!(class(3_110_400), Some(4 << 20));
         assert_eq!(class(usize::MAX), None);
-    }
-
-    #[test]
-    fn memdup_copies() {
-        super::super::init().unwrap();
-        let data: Vec<u8> = (0..=255).cycle().take(70_000).collect();
-        for len in [0, 1, 70_000] {
-            // SAFETY: `data` is long enough; the new buffer is ours
-            let buffer: gst::Buffer =
-                unsafe { from_glib_full(gst_buffer_new_memdup(data.as_ptr().cast(), len)) };
-            assert_eq!(*buffer.map_readable().unwrap(), data[..len]);
-        }
     }
 
     /// Like GStreamer's elements do it, without naming an allocator.

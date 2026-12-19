@@ -13,8 +13,8 @@ use clap::ValueEnum;
 use gstreamer as gst;
 
 use super::h264;
-use super::portal::{self, ScreenCast};
-use super::{IMPORT, Pipeline, REPEAT, UPLOAD, element_exists, fill, shared_pool};
+use super::platform::{self, Screen};
+use super::{Pipeline, REPEAT, element_exists, fill};
 
 /// Time the encoder gets to deliver its first frame before it counts as broken.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
@@ -28,8 +28,10 @@ pub enum VideoSource {
     /// The screen: Wayland in a Wayland session, else X11
     Screen,
     /// X11 screen ($DISPLAY)
+    #[cfg(target_os = "linux")]
     X11,
     /// Wayland screen via the desktop's ScreenCast portal (PipeWire)
+    #[cfg(target_os = "linux")]
     Wayland,
     /// Moving test pattern
     Test,
@@ -98,6 +100,7 @@ pub enum Encoder {
     /// NVIDIA NVENC (nvcudah264enc, nvcudah265enc)
     Nvenc,
     /// VA-API, e.g. Intel or AMD graphics (vah264enc, vah265enc)
+    #[cfg(target_os = "linux")]
     Va,
     /// x264 (software, H.264 only)
     X264,
@@ -106,15 +109,16 @@ pub enum Encoder {
 }
 
 impl Encoder {
-    const CANDIDATES: [Encoder; 4] = [
+    const CANDIDATES: &[Encoder] = &[
         Encoder::Nvenc,
+        #[cfg(target_os = "linux")]
         Encoder::Va,
         Encoder::X264,
         Encoder::Openh264,
     ];
 
     pub fn is_hardware(self) -> bool {
-        matches!(self, Encoder::Nvenc | Encoder::Va)
+        !matches!(self, Encoder::Auto | Encoder::X264 | Encoder::Openh264)
     }
 
     /// GStreamer element for a codec; `None` if this encoder cannot do it.
@@ -122,7 +126,9 @@ impl Encoder {
         Some(match (self, codec) {
             (Encoder::Nvenc, Codec::H264) => "nvcudah264enc",
             (Encoder::Nvenc, Codec::H265) => "nvcudah265enc",
+            #[cfg(target_os = "linux")]
             (Encoder::Va, Codec::H264) => "vah264enc",
+            #[cfg(target_os = "linux")]
             (Encoder::Va, Codec::H265) => "vah265enc",
             (Encoder::X264, Codec::H264) => "x264enc",
             (Encoder::Openh264, Codec::H264) => "openh264enc",
@@ -132,7 +138,7 @@ impl Encoder {
 
     /// Raw input format: 8-bit 4:2:0 for the hardware encoders; otherwise
     /// they may pick a 10-bit 4:4:4 profile that receivers cannot decode.
-    fn input_caps(self) -> &'static str {
+    pub(super) fn input_caps(self) -> &'static str {
         if self.is_hardware() {
             ",format=NV12"
         } else {
@@ -154,6 +160,7 @@ impl Encoder {
                 "{element} preset=p4 tune=ultra-low-latency rate-control=cbr \
                  zero-reorder-delay=true b-frames=0 aud=false bitrate={kbps} gop-size={gop} ! {caps},{profile}"
             ),
+            #[cfg(target_os = "linux")]
             Encoder::Va => format!(
                 "{element} rate-control=cbr target-usage=7 b-frames=0 ref-frames=1 aud=false \
                  bitrate={kbps} key-int-max={gop} ! {caps},{profile}"
@@ -205,84 +212,54 @@ impl Default for VideoConfig {
 }
 
 /// How raw frames get from the source to the encoder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Path {
-    /// Through system memory.
-    Cpu,
-    /// Scaled by the CPU into shared memory, which the GPU (VA-API) reads.
-    /// With `Cpu`, the Intel driver allocates a buffer of several MB per
-    /// frame, which can make the kernel swap and the whole desktop stutter.
-    Shared,
-    /// Frames stay in graphics memory (VA-API); Wayland only.
-    Gpu,
+pub(super) struct Route {
+    /// Pipeline part that captures.
+    pub source: String,
+    /// Pipeline part that scales to the output size.
+    pub convert: String,
+    /// Caps feature of the memory the encoder gets; empty: system memory.
+    pub memory: &'static str,
+}
+
+impl Route {
+    /// Through system memory; works with every encoder.
+    fn system_memory(cfg: &VideoConfig, src: &str, encoder: Encoder) -> Self {
+        Self {
+            source: src.to_owned(),
+            convert: scale(cfg.width, cfg.height, cfg.fill, encoder.input_caps()),
+            memory: "",
+        }
+    }
 }
 
 impl VideoConfig {
-    /// Source part of the pipeline. A Wayland screen cast must stay open
-    /// while the pipeline runs.
-    fn source(&self) -> Result<(String, Option<ScreenCast>)> {
+    /// Source part of the pipeline. The screen must stay open while the
+    /// pipeline runs.
+    fn source(&self) -> Result<(String, Option<Screen>)> {
         let (w, h, fps) = (self.width, self.height, self.fps);
-        let source = match self.source {
-            VideoSource::Screen if portal::is_wayland_session() => VideoSource::Wayland,
-            VideoSource::Screen => VideoSource::X11,
-            s => s,
-        };
-        Ok(match source {
-            VideoSource::X11 => (
-                format!(
-                    "ximagesrc use-damage=false show-pointer=true ! video/x-raw,framerate={fps}/1"
-                ),
-                None,
-            ),
-            VideoSource::Wayland => {
-                let cast = ScreenCast::open()?;
-                (cast.source(fps, false), Some(cast))
-            }
-            VideoSource::Test => (
-                format!(
-                    "videotestsrc is-live=true pattern=ball ! video/x-raw,width={w},height={h},framerate={fps}/1"
-                ),
-                None,
-            ),
-            VideoSource::Screen => unreachable!(),
-        })
+        if self.source == VideoSource::Test {
+            let src = format!(
+                "videotestsrc is-live=true pattern=ball ! video/x-raw,width={w},height={h},framerate={fps}/1"
+            );
+            return Ok((src, None));
+        }
+        let screen = Screen::open(self.source)?;
+        Ok((screen.source(fps), Some(screen)))
     }
 
-    /// `repeat`: the source sends frames only on changes (Wayland); repeat
-    /// the last one.
-    fn pipeline(
-        &self,
-        src: &str,
-        path: Path,
-        repeat: bool,
-        codec: Codec,
-        encoder: Encoder,
-    ) -> String {
-        let (w, h, fps) = (self.width, self.height, self.fps);
-        let scale = scale(w, h, self.fill, encoder.input_caps());
-        let (crop, borders) = crop_and_borders(self.fill);
-        let (convert, memory) = match path {
-            Path::Cpu => (scale, ""),
-            Path::Shared => (
-                format!(
-                    "{scale} ! vapostproc name={UPLOAD} \
-                     ! video/x-raw(memory:VAMemory),format=NV12"
-                ),
-                "(memory:VAMemory)",
-            ),
-            Path::Gpu => (
-                format!(
-                    "{crop}vapostproc name={IMPORT} add-borders={borders} \
-                     ! video/x-raw(memory:VAMemory),format=NV12,width={w},height={h},pixel-aspect-ratio=1/1"
-                ),
-                "(memory:VAMemory)",
-            ),
-        };
+    /// `repeat`: the source sends frames only on changes; repeat the last one.
+    fn pipeline(&self, route: &Route, repeat: bool, codec: Codec, encoder: Encoder) -> String {
+        let Route {
+            source,
+            convert,
+            memory,
+        } = route;
+        let fps = self.fps;
         // frames are repeated after scaling: holds a small copy instead of
         // the source's buffer
         let repeat = if repeat {
             // graphics memory brings its own buffer pool
-            let name = if path == Path::Cpu { REPEAT } else { "freeze" };
+            let name = if memory.is_empty() { REPEAT } else { "freeze" };
             format!(
                 " ! imagefreeze name={name} is-live=true allow-replace=true \
                  ! video/x-raw{memory},framerate={fps}/1"
@@ -293,7 +270,7 @@ impl VideoConfig {
         // the leaky queue drops raw frames when the encoder falls behind;
         // encoded frames are never dropped (that would break the stream)
         format!(
-            "{src} ! queue leaky=downstream max-size-buffers=2 max-size-bytes=0 max-size-time=0 \
+            "{source} ! queue leaky=downstream max-size-buffers=2 max-size-bytes=0 max-size-time=0 \
              ! {convert}{repeat} ! {} ! appsink name=sink sync=false max-buffers=8 drop=false",
             encoder.pipeline_part(codec, self)
         )
@@ -302,7 +279,7 @@ impl VideoConfig {
     /// Codec and encoder pairs to try, best first.
     fn candidates(&self) -> Result<Vec<(Codec, Encoder)>> {
         let encoders: &[Encoder] = match self.encoder {
-            Encoder::Auto => &Encoder::CANDIDATES,
+            Encoder::Auto => Encoder::CANDIDATES,
             e => &[e],
         };
         let pairs = |codec: Codec, hardware_only: bool| {
@@ -328,7 +305,7 @@ impl VideoConfig {
 
 /// Pipeline part that crops the picture (see [`fill`]), and whether scaling
 /// adds borders. Not after cropping: it is exact only to a pixel.
-fn crop_and_borders(fill: bool) -> (String, bool) {
+pub(super) fn crop_and_borders(fill: bool) -> (String, bool) {
     let crop = fill.then(|| format!("videocrop name={} ! ", fill::CROP));
     (crop.unwrap_or_default(), !fill)
 }
@@ -336,7 +313,7 @@ fn crop_and_borders(fill: bool) -> (String, bool) {
 /// Scale to the output size without distortion: black bars fill the rest
 /// (left/right or top/bottom), or with `fill` the surplus is cut off. Needs a
 /// correct pixel aspect ratio upstream.
-fn scale(width: u32, height: u32, fill: bool, extra_caps: &str) -> String {
+pub(super) fn scale(width: u32, height: u32, fill: bool, extra_caps: &str) -> String {
     let (crop, borders) = crop_and_borders(fill);
     format!(
         "{crop}videoscale add-borders={borders} ! videoconvert n-threads=0 \
@@ -349,7 +326,7 @@ pub struct VideoFrame {
     pub codec: Codec,
     /// One access unit: NAL units, each preceded by its 4-byte big-endian length.
     pub data: Vec<u8>,
-    /// Capture time (CLOCK_MONOTONIC, see [`crate::clock::now`]).
+    /// Capture time (see [`crate::clock::now`]).
     pub time: Duration,
     pub keyframe: bool,
     /// `avcC`/`hvcC` record; set on the first frame and whenever it changes.
@@ -368,8 +345,8 @@ impl VideoFrame {
 
 pub struct VideoStream {
     pipeline: Pipeline,
-    /// Wayland screen cast; dropped after the pipeline.
-    cast: Option<ScreenCast>,
+    /// The captured screen; dropped after the pipeline.
+    screen: Option<Screen>,
     codec: Codec,
     encoder: Encoder,
     sps: SpsCache,
@@ -394,34 +371,27 @@ impl VideoStream {
             let names: Vec<_> = all.iter().map(|(c, e)| e.element(*c).unwrap()).collect();
             bail!("no video encoder found (GStreamer: {})", names.join(", "));
         }
-        let (src, mut cast) = cfg.source()?;
+        let (src, mut screen) = cfg.source()?;
         let fill = cfg.fill.then_some((cfg.width, cfg.height));
         let several = candidates.len() > 1;
+        let repeat = screen.as_ref().is_some_and(Screen::only_changes);
         let mut error = None;
         for (codec, encoder) in candidates {
-            let repeat = cast.is_some();
-            if encoder == Encoder::Va && element_exists("vapostproc") {
-                let gpu = cast.as_ref().map(|c| c.source(cfg.fps, true));
-                let shared = shared_pool::available().then(|| src.clone());
-                for (src, path, warning) in [
-                    (gpu, Path::Gpu, "copying the screen via the CPU"),
-                    (shared, Path::Shared, "encoding without shared memory"),
-                ] {
-                    let Some(src) = src else { continue };
-                    let pipeline = cfg.pipeline(&src, path, repeat, codec, encoder);
-                    match Self::try_start(&pipeline, fill, codec, encoder) {
-                        Ok(mut s) => {
-                            s.cast = cast.take();
-                            return Ok(s);
-                        }
-                        Err(e) => eprintln!("warning: {warning}: {e:#}"),
+            for (route, warning) in platform::gpu_routes(cfg, &src, screen.as_ref(), encoder) {
+                let pipeline = cfg.pipeline(&route, repeat, codec, encoder);
+                match Self::try_start(&pipeline, fill, codec, encoder) {
+                    Ok(mut s) => {
+                        s.screen = screen.take();
+                        return Ok(s);
                     }
+                    Err(e) => eprintln!("warning: {warning}: {e:#}"),
                 }
             }
-            let pipeline = cfg.pipeline(&src, Path::Cpu, repeat, codec, encoder);
+            let route = Route::system_memory(cfg, &src, encoder);
+            let pipeline = cfg.pipeline(&route, repeat, codec, encoder);
             match Self::try_start(&pipeline, fill, codec, encoder) {
                 Ok(mut s) => {
-                    s.cast = cast.take();
+                    s.screen = screen.take();
                     return Ok(s);
                 }
                 Err(e) if several => {
@@ -446,7 +416,7 @@ impl VideoStream {
         let pipeline = Pipeline::start_filling(description, fill)?;
         let mut s = Self {
             pipeline,
-            cast: None,
+            screen: None,
             codec,
             encoder,
             sps: SpsCache::default(),
@@ -467,10 +437,10 @@ impl VideoStream {
         Ok(s)
     }
 
-    /// Whether the desktop has ended the screen cast (Wayland); the last
-    /// picture would be repeated forever.
+    /// Whether the desktop has ended the capture; the last picture would be
+    /// repeated forever.
     pub fn closed(&self) -> bool {
-        self.cast.as_ref().is_some_and(ScreenCast::closed)
+        self.screen.as_ref().is_some_and(Screen::closed)
     }
 
     /// The codec in use.
@@ -949,7 +919,9 @@ pub mod tests {
             (Codec::H264, Encoder::Openh264, "h264parse"),
             (Codec::H264, Encoder::Nvenc, "h264parse"),
             (Codec::H265, Encoder::Nvenc, "h265parse"),
+            #[cfg(target_os = "linux")]
             (Codec::H264, Encoder::Va, "h264parse"),
+            #[cfg(target_os = "linux")]
             (Codec::H265, Encoder::Va, "h265parse"),
         ] {
             if !element_exists(encoder.element(codec).unwrap()) || !element_exists(parser) {
@@ -1017,6 +989,7 @@ pub mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn candidates() {
         let cfg = |codec, encoder| VideoConfig {
@@ -1117,7 +1090,8 @@ pub mod tests {
         };
         let src = "videotestsrc is-live=true ! video/x-raw,width=640,height=400,framerate=4/1 \
                    ! capssetter caps=video/x-raw,framerate=30/1";
-        let pipeline = cfg.pipeline(src, Path::Cpu, true, Codec::H264, Encoder::X264);
+        let route = Route::system_memory(&cfg, src, Encoder::X264);
+        let pipeline = cfg.pipeline(&route, true, Codec::H264, Encoder::X264);
         let mut s = VideoStream::try_start(&pipeline, None, Codec::H264, Encoder::X264).unwrap();
         // scaling gets a buffer pool
         let repeat = s.pipeline.pipeline.by_name(REPEAT).unwrap();
@@ -1237,11 +1211,13 @@ pub mod tests {
         check_stream(Codec::H265, Encoder::Nvenc);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn va_h264_test_pattern() {
         check_stream(Codec::H264, Encoder::Va);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn va_h265_test_pattern() {
         check_stream(Codec::H265, Encoder::Va);

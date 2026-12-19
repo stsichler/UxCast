@@ -151,11 +151,3 @@ fn save_token(token: &str) {
         eprintln!("warning: cannot save {}: {e}", path.display());
     }
 }
-
-/// Whether this is a Wayland session (X11 capture would only see XWayland).
-pub fn is_wayland_session() -> bool {
-    match std::env::var("XDG_SESSION_TYPE") {
-        Ok(t) => t == "wayland",
-        Err(_) => std::env::var_os("WAYLAND_DISPLAY").is_some(),
-    }
-}

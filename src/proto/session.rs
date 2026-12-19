@@ -13,6 +13,7 @@ use super::rtsp::{BINARY_PLIST, Rtsp};
 use super::timing::TimingServer;
 use super::{from_plist, random, to_plist};
 use crate::media::alac;
+use crate::os;
 
 /// Connecting and waiting for a reply; UxPlay answers within milliseconds.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -312,10 +313,9 @@ fn port(d: &Dictionary, key: &str) -> Result<u16> {
 
 /// Device id (stable per machine, MAC-like) and name (host name).
 fn identity() -> (String, String) {
-    let machine_id = std::fs::read("/etc/machine-id").unwrap_or_default();
     let h = Sha512::new()
         .chain_update(b"uxcast device id")
-        .chain_update(&machine_id)
+        .chain_update(os::machine_id())
         .finalize();
     let mut id = [h[0], h[1], h[2], h[3], h[4], h[5]];
     id[0] = (id[0] | 0x02) & !0x01; // locally administered, unicast
@@ -324,9 +324,8 @@ fn identity() -> (String, String) {
         .map(|b| format!("{b:02X}"))
         .collect::<Vec<_>>()
         .join(":");
-    let name = std::fs::read_to_string("/proc/sys/kernel/hostname")
+    let name = os::host_name()
         .map(|s| s.trim().to_string())
-        .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "uxcast".into());
     (device_id, name)

@@ -8,6 +8,7 @@ mod discovery;
 #[cfg(test)]
 mod heap_count;
 mod media;
+mod os;
 mod proto;
 mod tray;
 mod trust;
@@ -213,8 +214,7 @@ fn main() {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    // SAFETY: no further code runs; output is flushed above
-    unsafe { libc::_exit(code) }
+    os::exit_now(code)
 }
 
 fn run(cli: Cli) -> Result<()> {

@@ -5,14 +5,14 @@
 //! confirmed once, by its PIN or by the user; a known name with another key is
 //! refused. `identity` holds our own key, by which receivers recognize us.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{IsTerminal, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 
+use crate::os;
 use crate::proto::{Target, Trust, random};
 
 const KEY_TYPE: &str = "ed25519";
@@ -62,11 +62,7 @@ impl Known {
             "\n"
         };
         let line = format!("{newline}{KEY_TYPE} {} {name}\n", hex(key));
-        OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(path)
+        os::open_private(OpenOptions::new().append(true).create(true), path)
             .and_then(|mut f| f.write_all(line.as_bytes()))
             .with_context(|| format!("cannot write {}", path.display()))
     }
@@ -237,14 +233,7 @@ fn ask(prompt: &str, without_terminal: &str) -> Result<String> {
 }
 
 fn config_dir() -> Option<PathBuf> {
-    let absolute = |var| {
-        std::env::var_os(var)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    absolute("XDG_CONFIG_HOME")
-        .or_else(|| Some(absolute("HOME")?.join(".config")))
-        .map(|d| d.join("uxcast"))
+    os::config_home().map(|d| d.join("uxcast"))
 }
 
 /// Our own key; created at first use.
@@ -271,21 +260,13 @@ fn read_if_exists(path: &Path) -> Result<Option<String>> {
 
 fn create_parent(path: &Path) -> Result<()> {
     let dir = path.parent().expect("path of a file");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .with_context(|| format!("cannot create {}", dir.display()))
+    os::create_private_dir(dir).with_context(|| format!("cannot create {}", dir.display()))
 }
 
 /// Write a file that only the user can read.
 fn write_private(path: &Path, text: &str) -> Result<()> {
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
+    let mut options = OpenOptions::new();
+    os::open_private(options.write(true).create(true).truncate(true), path)
         .and_then(|mut f| f.write_all(text.as_bytes()))
         .with_context(|| format!("cannot write {}", path.display()))
 }
@@ -338,7 +319,6 @@ fn clean(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     struct Dir(PathBuf);
 
@@ -428,8 +408,12 @@ mod tests {
         let key = own_key(Some(&dir.0)).unwrap();
         assert_eq!(own_key(Some(&dir.0)).unwrap(), key);
         let file = dir.0.join("identity");
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!((mode(&dir.0), mode(&file)), (0o700, 0o600));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(&dir.0), mode(&file)), (0o700, 0o600));
+        }
         fs::write(&file, "broken").unwrap();
         assert!(own_key(Some(&dir.0)).is_err(), "must not be replaced");
     }

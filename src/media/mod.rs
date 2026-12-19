@@ -1,25 +1,26 @@
 //! Capture and encoding with GStreamer: H.264 video, PCM audio for ALAC.
 //!
 //! Each stream runs its own pipeline ending in an `appsink`. Both use the
-//! GStreamer system clock (CLOCK_MONOTONIC, the same as [`crate::clock`]),
-//! so frame times of audio and video are directly comparable.
+//! GStreamer system clock (the same as [`crate::clock`]), so frame times of
+//! audio and video are directly comparable.
 //!
 //! While streaming, our code works on preallocated buffers only; tests check
 //! that there are no heap operations per frame. GStreamer's buffers are
 //! reused, too (see [`recycle`]).
+//!
+//! What depends on the operating system is in `platform`.
 
 pub mod alac;
 mod audio;
 mod fill;
 mod h264;
-mod portal;
+#[cfg(target_os = "linux")]
+#[path = "linux/mod.rs"]
+mod platform;
 mod recycle;
-mod shared_pool;
-mod va_buffers;
 pub mod video;
 
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
-pub use portal::is_wayland_session;
 pub use video::{
     Codec, CodecChoice, Encoder, FRAME_BUFFER, VideoConfig, VideoFrame, VideoSource, VideoStream,
     parameter_sets, write_annex_b,
@@ -29,7 +30,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use gstreamer as gst;
-use gstreamer::glib::translate::from_glib_none;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
@@ -64,28 +64,6 @@ fn missing(element: &str) -> bool {
 /// Name of the `imagefreeze` element that repeats raw frames.
 const REPEAT: &str = "repeat";
 
-/// Name of the element that brings raw frames from shared to graphics memory.
-const UPLOAD: &str = "upload";
-
-/// Name of the element that takes the compositor's frames in graphics memory.
-const IMPORT: &str = "import";
-
-/// `pipewiresrc` wraps the compositor's few buffers in new memory objects for
-/// every frame. `vapostproc` keeps the GPU mapping with the memory object, so
-/// it mapped and unmapped the whole screen each time, which locks the buffers
-/// the compositor works with. Hand on the lasting objects instead.
-fn use_lasting_memory(buffer: &mut gst::BufferRef) {
-    for i in 0..buffer.n_memory() {
-        let memory = buffer.peek_memory(i);
-        let same = |p: &&gst::MemoryRef| p.offset() == memory.offset() && p.size() >= memory.size();
-        if let Some(parent) = memory.parent().filter(same) {
-            // SAFETY: a valid memory object; this takes a new reference
-            let parent: gst::Memory = unsafe { from_glib_none(parent.as_ptr()) };
-            buffer.replace_memory(i, parent);
-        }
-    }
-}
-
 /// Answer allocation queries at `pad` with `offer`, which returns `None` if it
 /// has nothing to offer.
 fn answer_allocation(
@@ -101,17 +79,6 @@ fn answer_allocation(
             Some(()) => gst::PadProbeReturn::Handled,
             None => gst::PadProbeReturn::Ok,
         }
-    });
-}
-
-/// Let the elements before `pad` write into shared memory.
-fn offer_shared_pool(pad: &gst::Pad) {
-    answer_allocation(pad, |q| {
-        let layout = q.get().0.and_then(shared_pool::Layout::new)?;
-        let pool = shared_pool::SharedPool::default();
-        q.add_allocation_pool(Some(&pool), layout.size as u32, 4, 0);
-        q.add_allocation_meta::<gst_video::VideoMeta>(None);
-        Some(())
     });
 }
 
@@ -158,18 +125,7 @@ impl Pipeline {
         if let Some(repeat) = pipeline.by_name(REPEAT) {
             offer_buffer_pool(&repeat.static_pad("sink").context("no sink pad")?);
         }
-        if let Some(import) = pipeline.by_name(IMPORT) {
-            let pad = import.static_pad("sink").context("no sink pad")?;
-            pad.add_probe(gst::PadProbeType::BUFFER, |_, info| {
-                if let Some(buffer) = info.buffer_mut() {
-                    use_lasting_memory(buffer.make_mut());
-                }
-                gst::PadProbeReturn::Ok
-            });
-        }
-        if let Some(upload) = pipeline.by_name(UPLOAD) {
-            offer_shared_pool(&upload.static_pad("sink").context("no sink pad")?);
-        }
+        platform::prepare(&pipeline)?;
         let p = Self { pipeline, sink };
         if p.pipeline.set_state(gst::State::Playing).is_err() {
             p.check_bus()?;
@@ -226,27 +182,13 @@ impl Drop for Pipeline {
 mod tests {
     use super::*;
 
-    /// Frame times are only comparable with protocol times if GStreamer's
-    /// system clock is CLOCK_MONOTONIC.
+    /// Frame times are only comparable with protocol times if both use the
+    /// same clock.
     #[test]
-    fn system_clock_is_monotonic_clock() {
+    fn gstreamer_uses_the_sender_clock() {
         init().unwrap();
         let gst_now = clock_to_duration(gst::SystemClock::obtain().time());
         let diff = gst_now.as_secs_f64() - crate::clock::now().as_secs_f64();
         assert!(diff.abs() < 0.01, "GStreamer clock differs by {diff} s");
-    }
-
-    #[test]
-    fn lasting_memory_replaces_shares_of_it() {
-        init().unwrap();
-        let screen = gst::Memory::with_size(1000);
-        for (share, replaced) in [(screen.share(..), true), (screen.share(100..), false)] {
-            let mut buffer = gst::Buffer::new();
-            let b = buffer.make_mut();
-            b.append_memory(share);
-            assert_ne!(b.peek_memory(0).as_ptr(), screen.as_ptr());
-            use_lasting_memory(b);
-            assert_eq!(b.peek_memory(0).as_ptr() == screen.as_ptr(), replaced);
-        }
     }
 }

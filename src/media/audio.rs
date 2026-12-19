@@ -7,6 +7,7 @@ use clap::ValueEnum;
 
 use super::Pipeline;
 use super::alac::{CHANNELS, FRAME_SAMPLES, SAMPLE_RATE, Samples};
+use super::platform::SYSTEM_AUDIO;
 
 /// Room for pending samples (0.5 s), far more than one capture buffer.
 const PENDING: usize = SAMPLE_RATE as usize / 2 * CHANNELS;
@@ -27,9 +28,7 @@ pub struct AudioConfig {
 impl AudioConfig {
     fn pipeline(&self) -> String {
         let src = match self.source {
-            AudioSource::Monitor => {
-                "pulsesrc device=@DEFAULT_MONITOR@ buffer-time=100000 latency-time=10000"
-            }
+            AudioSource::Monitor => SYSTEM_AUDIO,
             AudioSource::Test => {
                 "audiotestsrc is-live=true wave=sine freq=440 volume=0.2 samplesperbuffer=441"
             }
@@ -47,7 +46,7 @@ pub struct AudioFrame {
     pub samples: Samples,
     /// Index of the first sample since the stream started (for RTP timestamps).
     pub position: u64,
-    /// Capture time of the first sample (CLOCK_MONOTONIC, see [`super::now`]).
+    /// Capture time of the first sample (see [`crate::clock::now`]).
     pub time: Duration,
 }
 

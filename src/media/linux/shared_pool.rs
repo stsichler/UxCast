@@ -204,7 +204,7 @@ mod tests {
     use super::*;
 
     fn caps(format: &str) -> gst::Caps {
-        super::super::init().unwrap();
+        crate::media::init().unwrap();
         gst::Caps::builder("video/x-raw")
             .field("format", format)
             .field("width", 1920)

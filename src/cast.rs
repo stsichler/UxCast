@@ -13,7 +13,7 @@ use crate::connect;
 use crate::media::alac::{FRAME_SAMPLES, SAMPLE_RATE};
 use crate::media::{self, AudioConfig, AudioStream, CodecChoice, VideoConfig, VideoStream};
 use crate::proto::{AudioSender, MirrorSender, Session, Target};
-use crate::tray;
+use crate::{os, tray};
 
 const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(100);
@@ -21,17 +21,9 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn on_signal(_: libc::c_int) {
+/// Only stores to an atomic, so it is safe in signal handlers.
+fn stop() {
     STOP.store(true, Ordering::Relaxed);
-}
-
-fn install_signal_handlers() {
-    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: the handler only stores to an atomic, which is async-signal-safe
-    unsafe {
-        libc::signal(libc::SIGINT, handler);
-        libc::signal(libc::SIGTERM, handler);
-    }
 }
 
 /// End the process if stopping takes longer than [`STOP_TIMEOUT`], e.g.
@@ -41,8 +33,7 @@ fn exit_if_stuck() {
     std::thread::spawn(|| {
         std::thread::sleep(STOP_TIMEOUT);
         eprintln!("Error: stopping takes too long (capture or encoder hangs), giving up");
-        // SAFETY: ends the process at once; exit handlers might hang, too
-        unsafe { libc::_exit(1) }
+        os::exit_now(1)
     });
 }
 
@@ -76,7 +67,7 @@ pub fn run(opts: &Options) -> Result<()> {
     println!("connecting to {} ({})", target.name, target.addr);
     let video = opts.video.map(|v| video_config(v, &target)).transpose()?;
     let mut session = connect::open(&target, opts.accept_new)?;
-    install_signal_handlers(); // not earlier: Ctrl+C ends questions to the user
+    os::on_stop_request(stop); // not earlier: Ctrl+C ends questions to the user
     let s = match stream(&mut session, &target.name, opts, video.as_ref()) {
         Ok(s) => s,
         Err(e) => {
@@ -200,7 +191,7 @@ fn stream(
     println!("streaming (Ctrl+C to stop)");
     tray::show(receiver, || {
         println!("stopped in the panel");
-        STOP.store(true, Ordering::Relaxed);
+        stop();
     });
     let start = Instant::now();
     let end = opts
