@@ -39,8 +39,8 @@ second, and leave `-h265` off.
 ## Features
 
 - Screen: X11 or Wayland (via the desktop's ScreenCast portal), scaled to the
-  output size with black bars, never stretched. `--fill` cuts off the edges
-  instead; good for films on a 16:10 screen.
+  output size with black bars. Without bars: `--zoom fill` cuts off the edges
+  (good for films on a 16:10 screen), `--zoom stretch` distorts the picture.
 - Sound: whatever the default output plays (PulseAudio or PipeWire), compressed
   without loss.
 - Video: H.264, or H.265 if the receiver accepts it (UxPlay `-h265`) and a

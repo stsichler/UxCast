@@ -179,16 +179,26 @@ impl Encoder {
     }
 }
 
+/// What to do if screen and video differ in shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Zoom {
+    /// Show the whole screen, with black bars
+    Fit,
+    /// No black bars: cut off the edges of the screen
+    Fill,
+    /// No black bars: distort the picture
+    Stretch,
+}
+
 #[derive(Clone, Debug)]
 pub struct VideoConfig {
     pub source: VideoSource,
     pub codec: CodecChoice,
     pub encoder: Encoder,
-    /// Output size; the picture is scaled to fit, with borders if needed.
+    /// Output size.
     pub width: u32,
     pub height: u32,
-    /// Cut off what does not fit instead of adding borders.
-    pub fill: bool,
+    pub zoom: Zoom,
     pub fps: u32,
     pub bitrate_kbps: u32,
     /// Frames from one keyframe to the next.
@@ -203,7 +213,7 @@ impl Default for VideoConfig {
             encoder: Encoder::Auto,
             width: 1920,
             height: 1080,
-            fill: false,
+            zoom: Zoom::Fit,
             fps: 30,
             bitrate_kbps: 6000,
             keyframe_interval: 60,
@@ -226,7 +236,7 @@ impl Route {
     fn system_memory(cfg: &VideoConfig, src: &str, encoder: Encoder) -> Self {
         Self {
             source: src.to_owned(),
-            convert: scale(cfg.width, cfg.height, cfg.fill, encoder.input_caps()),
+            convert: scale(cfg.width, cfg.height, cfg.zoom, encoder.input_caps()),
             memory: "",
         }
     }
@@ -305,16 +315,18 @@ impl VideoConfig {
 
 /// Pipeline part that crops the picture (see [`fill`]), and whether scaling
 /// adds borders. Not after cropping: it is exact only to a pixel.
-pub(super) fn crop_and_borders(fill: bool) -> (String, bool) {
-    let crop = fill.then(|| format!("videocrop name={} ! ", fill::CROP));
-    (crop.unwrap_or_default(), !fill)
+pub(super) fn crop_and_borders(zoom: Zoom) -> (String, bool) {
+    match zoom {
+        Zoom::Fit => (String::new(), true),
+        Zoom::Fill => (format!("videocrop name={} ! ", fill::CROP), false),
+        Zoom::Stretch => (String::new(), false),
+    }
 }
 
-/// Scale to the output size without distortion: black bars fill the rest
-/// (left/right or top/bottom), or with `fill` the surplus is cut off. Needs a
-/// correct pixel aspect ratio upstream.
-pub(super) fn scale(width: u32, height: u32, fill: bool, extra_caps: &str) -> String {
-    let (crop, borders) = crop_and_borders(fill);
+/// Scale to the output size (see [`Zoom`]). Needs a correct pixel aspect ratio
+/// upstream.
+pub(super) fn scale(width: u32, height: u32, zoom: Zoom, extra_caps: &str) -> String {
+    let (crop, borders) = crop_and_borders(zoom);
     format!(
         "{crop}videoscale add-borders={borders} ! videoconvert n-threads=0 \
          ! video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1{extra_caps}"
@@ -372,7 +384,7 @@ impl VideoStream {
             bail!("no video encoder found (GStreamer: {})", names.join(", "));
         }
         let (src, mut screen) = cfg.source()?;
-        let fill = cfg.fill.then_some((cfg.width, cfg.height));
+        let fill = (cfg.zoom == Zoom::Fill).then_some((cfg.width, cfg.height));
         let several = candidates.len() > 1;
         let repeat = screen.as_ref().is_some_and(Screen::only_changes);
         let mut error = None;
@@ -1027,7 +1039,7 @@ pub mod tests {
         let p = Pipeline::start(&format!(
             "videotestsrc num-buffers=1 pattern=white ! video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1 \
              ! {} ! appsink name=sink",
-            scale(320, 180, false, ",format=GRAY8")
+            scale(320, 180, Zoom::Fit, ",format=GRAY8")
         ))
         .unwrap();
         let sample = p.pull(Duration::from_secs(5)).unwrap().unwrap();
@@ -1049,7 +1061,7 @@ pub mod tests {
                 "videotestsrc num-buffers=1 pattern=white ! video/x-raw,format=BGRx,width=640,height=360 \
                  ! videobox left=-{x} right=-{x} top=-{y} bottom=-{y} ! video/x-raw,format=BGRx \
                  ! {} ! appsink name=sink",
-                scale(320, 180, true, ",format=GRAY8")
+                scale(320, 180, Zoom::Fill, ",format=GRAY8")
             );
             let p = Pipeline::start_filling(&description, Some((320, 180))).unwrap();
             let sample = p.pull(Duration::from_secs(5)).unwrap().unwrap();
@@ -1059,6 +1071,28 @@ pub mod tests {
                 let darkest = row[..320].iter().min().unwrap();
                 assert!(*darkest > 200, "{x}, {y}: black in the picture");
             }
+        }
+    }
+
+    /// A 2:1 picture with black edges left and right: they stay visible, and
+    /// there are no bars above and below.
+    #[test]
+    fn stretching_shows_everything_without_bars() {
+        if missing("videobox") {
+            return;
+        }
+        let p = Pipeline::start(&format!(
+            "videotestsrc num-buffers=1 pattern=white ! video/x-raw,format=BGRx,width=640,height=360 \
+             ! videobox left=-40 right=-40 ! video/x-raw,format=BGRx,width=720 \
+             ! {} ! appsink name=sink",
+            scale(320, 180, Zoom::Stretch, ",format=GRAY8")
+        ))
+        .unwrap();
+        let sample = p.pull(Duration::from_secs(5)).unwrap().unwrap();
+        let map = sample.buffer().unwrap().map_readable().unwrap();
+        for row in map.chunks(map.len() / 180) {
+            assert!(row[..14].iter().chain(&row[306..320]).all(|&p| p < 30));
+            assert!(row[22..298].iter().all(|&p| p > 200));
         }
     }
 
@@ -1130,7 +1164,7 @@ pub mod tests {
             encoder,
             width: 640,
             height: 360,
-            fill: false,
+            zoom: Zoom::Fit,
             fps: 30,
             bitrate_kbps: 1000,
             keyframe_interval: 15,

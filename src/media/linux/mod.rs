@@ -88,7 +88,7 @@ pub fn gpu_routes(
     let (w, h) = (cfg.width, cfg.height);
     if let Some(Screen::Wayland(cast)) = screen {
         // Frames stay in graphics memory
-        let (crop, borders) = crop_and_borders(cfg.fill);
+        let (crop, borders) = crop_and_borders(cfg.zoom);
         let route = Route {
             source: cast.source(cfg.fps, true),
             convert: format!(
@@ -104,7 +104,7 @@ pub fn gpu_routes(
         // ordinary memory, the Intel driver allocates a buffer of several MB
         // per frame, which can make the kernel swap and the whole desktop
         // stutter.
-        let scale = scale(w, h, cfg.fill, encoder.input_caps());
+        let scale = scale(w, h, cfg.zoom, encoder.input_caps());
         let route = Route {
             source: src.to_owned(),
             convert: format!(
