@@ -103,7 +103,7 @@ pub enum Encoder {
         target_os = "linux",
         doc = "First one that works: nvenc, va, x264, openh264"
     )]
-    #[cfg_attr(windows, doc = "First one that works: nvenc, x264, openh264")]
+    #[cfg_attr(windows, doc = "First one that works: nvenc, qsv, mf, x264, openh264")]
     Auto,
     #[cfg_attr(
         target_os = "linux",
@@ -114,6 +114,13 @@ pub enum Encoder {
     /// VA-API, e.g. Intel or AMD graphics (vah264enc, vah265enc)
     #[cfg(target_os = "linux")]
     Va,
+    /// Intel Quick Sync Video (qsvh264enc, qsvh265enc)
+    #[cfg(windows)]
+    Qsv,
+    /// Media Foundation: the graphics driver's encoder, e.g. AMD (mfh264enc,
+    /// mfh265enc)
+    #[cfg(windows)]
+    Mf,
     /// x264 (software, H.264 only)
     X264,
     /// OpenH264 (software, H.264 only, baseline profile)
@@ -125,6 +132,10 @@ impl Encoder {
         Encoder::Nvenc,
         #[cfg(target_os = "linux")]
         Encoder::Va,
+        #[cfg(windows)]
+        Encoder::Qsv,
+        #[cfg(windows)]
+        Encoder::Mf,
         Encoder::X264,
         Encoder::Openh264,
     ];
@@ -148,6 +159,14 @@ impl Encoder {
             (Encoder::Va, Codec::H264) => "vah264enc",
             #[cfg(target_os = "linux")]
             (Encoder::Va, Codec::H265) => "vah265enc",
+            #[cfg(windows)]
+            (Encoder::Qsv, Codec::H264) => "qsvh264enc",
+            #[cfg(windows)]
+            (Encoder::Qsv, Codec::H265) => "qsvh265enc",
+            #[cfg(windows)]
+            (Encoder::Mf, Codec::H264) => "mfh264enc",
+            #[cfg(windows)]
+            (Encoder::Mf, Codec::H265) => "mfh265enc",
             (Encoder::X264, Codec::H264) => "x264enc",
             (Encoder::Openh264, Codec::H264) => "openh264enc",
             _ => return None,
@@ -189,6 +208,17 @@ impl Encoder {
             Encoder::Va => format!(
                 "{element} rate-control=cbr target-usage=7 b-frames=0 ref-frames=1 aud=false \
                  bitrate={kbps} key-int-max={gop} ! {caps},{profile}"
+            ),
+            // Every keyframe is an IDR frame by default
+            #[cfg(windows)]
+            Encoder::Qsv => format!(
+                "{element} rate-control=cbr b-frames=0 ref-frames=1 \
+                 bitrate={kbps} gop-size={gop} ! {caps},{profile}"
+            ),
+            #[cfg(windows)]
+            Encoder::Mf => format!(
+                "{element} rc-mode=cbr low-latency=true ref=1 \
+                 bitrate={kbps} gop-size={gop} ! {caps},{profile}"
             ),
             Encoder::X264 => format!(
                 "x264enc tune=zerolatency speed-preset=veryfast bframes=0 aud=false \
@@ -338,6 +368,21 @@ impl VideoConfig {
     }
 }
 
+/// Leave out Media Foundation if NVENC or QSV is there: it would drive the
+/// same hardware, and after NVENC in the same process it made the process
+/// crash on NVIDIA.
+#[cfg(windows)]
+fn without_needless_mf(candidates: Vec<(Codec, Encoder)>) -> Vec<(Codec, Encoder)> {
+    let vendor = |e: &Encoder| matches!(e, Encoder::Nvenc | Encoder::Qsv);
+    if !candidates.iter().any(|(_, e)| vendor(e)) {
+        return candidates;
+    }
+    candidates
+        .into_iter()
+        .filter(|&(_, e)| e != Encoder::Mf)
+        .collect()
+}
+
 /// Pipeline part that crops the picture (see [`fill`]), and whether scaling
 /// adds borders. Not after cropping: it is exact only to a pixel.
 pub(super) fn crop_and_borders(zoom: Zoom) -> (String, bool) {
@@ -404,6 +449,8 @@ impl VideoStream {
             .copied()
             .filter(|(c, e)| element_exists(e.element(*c).unwrap()))
             .collect();
+        #[cfg(windows)]
+        let candidates = without_needless_mf(candidates);
         if candidates.is_empty() {
             let names: Vec<_> = all.iter().map(|(c, e)| e.element(*c).unwrap()).collect();
             bail!("no video encoder found (GStreamer: {})", names.join(", "));
@@ -802,6 +849,14 @@ pub mod tests {
     use super::*;
     use crate::media::missing;
     use gstreamer::prelude::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// One test at a time with hardware encoders: GeForce cards allow only a
+    /// few encoding sessions.
+    fn hardware_encoder() -> MutexGuard<'static, ()> {
+        static HARDWARE: Mutex<()> = Mutex::new(());
+        HARDWARE.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     fn au(nals: &[&[u8]]) -> Vec<u8> {
         nals.iter()
@@ -950,8 +1005,7 @@ pub mod tests {
     /// The records are the same as those of GStreamer's parsers.
     #[test]
     fn codec_data_like_gstreamer() {
-        super::super::init().unwrap();
-        for (codec, encoder, parser) in [
+        check_codec_data(&[
             (Codec::H264, Encoder::X264, "h264parse"),
             (Codec::H264, Encoder::Openh264, "h264parse"),
             (Codec::H264, Encoder::Nvenc, "h264parse"),
@@ -960,7 +1014,29 @@ pub mod tests {
             (Codec::H264, Encoder::Va, "h264parse"),
             #[cfg(target_os = "linux")]
             (Codec::H265, Encoder::Va, "h265parse"),
-        ] {
+            #[cfg(windows)]
+            (Codec::H264, Encoder::Qsv, "h264parse"),
+            #[cfg(windows)]
+            (Codec::H265, Encoder::Qsv, "h265parse"),
+        ]);
+    }
+
+    /// Run alone (`cargo test -- --ignored mf`): after NVENC, Media
+    /// Foundation on NVIDIA made the process crash later on.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn codec_data_like_gstreamer_mf() {
+        check_codec_data(&[
+            (Codec::H264, Encoder::Mf, "h264parse"),
+            (Codec::H265, Encoder::Mf, "h265parse"),
+        ]);
+    }
+
+    fn check_codec_data(cases: &[(Codec, Encoder, &str)]) {
+        super::super::init().unwrap();
+        let _hardware = hardware_encoder();
+        for &(codec, encoder, parser) in cases {
             if !element_exists(encoder.element(codec).unwrap()) || !element_exists(parser) {
                 eprintln!("{encoder:?} {codec:?} not available, skipped");
                 continue;
@@ -1026,34 +1102,36 @@ pub mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn candidates() {
+        #[cfg(target_os = "linux")]
+        const HARDWARE: &[Encoder] = &[Encoder::Nvenc, Encoder::Va];
+        #[cfg(windows)]
+        const HARDWARE: &[Encoder] = &[Encoder::Nvenc, Encoder::Qsv, Encoder::Mf];
+        let with = |codec| move |&e| (codec, e);
         let cfg = |codec, encoder| VideoConfig {
             codec,
             encoder,
             ..Default::default()
         };
         let auto = cfg(CodecChoice::Auto, Encoder::Auto).candidates().unwrap();
-        assert_eq!(
-            auto,
-            [
-                (Codec::H265, Encoder::Nvenc),
-                (Codec::H265, Encoder::Va),
-                (Codec::H264, Encoder::Nvenc),
-                (Codec::H264, Encoder::Va),
+        let expected: Vec<_> = (HARDWARE.iter().map(with(Codec::H265)))
+            .chain(HARDWARE.iter().map(with(Codec::H264)))
+            .chain([
                 (Codec::H264, Encoder::X264),
                 (Codec::H264, Encoder::Openh264),
-            ]
-        );
+            ])
+            .collect();
+        assert_eq!(auto, expected);
         assert_eq!(
             cfg(CodecChoice::Auto, Encoder::X264).candidates().unwrap(),
             [(Codec::H264, Encoder::X264)]
         );
         assert!(cfg(CodecChoice::H265, Encoder::X264).candidates().is_err());
+        let h265: Vec<_> = HARDWARE.iter().map(with(Codec::H265)).collect();
         assert_eq!(
             cfg(CodecChoice::H265, Encoder::Auto).candidates().unwrap(),
-            [(Codec::H265, Encoder::Nvenc), (Codec::H265, Encoder::Va)]
+            h265
         );
     }
 
@@ -1180,6 +1258,7 @@ pub mod tests {
         if missing(encoder.element(codec).unwrap()) {
             return;
         }
+        let _hardware = encoder.is_hardware().then(hardware_encoder);
         let cfg = VideoConfig {
             source: VideoSource::Test,
             codec: match codec {
@@ -1280,5 +1359,32 @@ pub mod tests {
     #[test]
     fn va_h265_test_pattern() {
         check_stream(Codec::H265, Encoder::Va);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn qsv_h264_test_pattern() {
+        check_stream(Codec::H264, Encoder::Qsv);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn qsv_h265_test_pattern() {
+        check_stream(Codec::H265, Encoder::Qsv);
+    }
+
+    /// Alone, like [`codec_data_like_gstreamer_mf`].
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn mf_h264_test_pattern() {
+        check_stream(Codec::H264, Encoder::Mf);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn mf_h265_test_pattern() {
+        check_stream(Codec::H265, Encoder::Mf);
     }
 }

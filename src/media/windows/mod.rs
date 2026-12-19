@@ -1,12 +1,17 @@
-//! Screen and sound capture on Windows (Direct3D 11, WASAPI).
+//! Screen and sound capture on Windows (Direct3D 11, WASAPI), and the way
+//! through graphics memory for hardware encoders.
 
 use anyhow::Result;
 use gstreamer as gst;
 
-use super::video::{Encoder, Route, VideoConfig, VideoSource};
+use super::element_exists;
+use super::video::{Encoder, Route, VideoConfig, VideoSource, crop_and_borders};
 
 /// Pipeline source for what the default output plays.
 pub const SYSTEM_AUDIO: &str = "wasapi2src loopback=true low-latency=true";
+
+/// Caps feature of frames in graphics memory.
+const D3D11_MEMORY: &str = "(memory:D3D11Memory)";
 
 /// The screen to capture: the primary monitor.
 pub struct Screen;
@@ -18,9 +23,14 @@ impl Screen {
 
     /// Pipeline source with frames in system memory.
     pub fn source(&self, fps: u32) -> String {
+        Self::capture(fps, "")
+    }
+
+    /// `memory`: caps feature of the frames.
+    fn capture(fps: u32, memory: &str) -> String {
         format!(
             "d3d11screencapturesrc show-cursor=true \
-             ! video/x-raw,framerate={fps}/1,pixel-aspect-ratio=1/1"
+             ! video/x-raw{memory},framerate={fps}/1,pixel-aspect-ratio=1/1"
         )
     }
 
@@ -36,14 +46,28 @@ impl Screen {
 }
 
 /// Ways for raw frames through graphics memory, best first, each with what it
-/// means if it does not work. None yet.
+/// means if it does not work. `screen` is the screen to capture.
 pub fn gpu_routes(
-    _cfg: &VideoConfig,
+    cfg: &VideoConfig,
     _src: &str,
-    _screen: Option<&Screen>,
-    _encoder: Encoder,
+    screen: Option<&Screen>,
+    encoder: Encoder,
 ) -> Vec<(Route, &'static str)> {
-    Vec::new()
+    if screen.is_none() || !encoder.is_hardware() || !element_exists("d3d11convert") {
+        return Vec::new();
+    }
+    // Frames stay in graphics memory; `videocrop` only marks the part to keep
+    let (w, h) = (cfg.width, cfg.height);
+    let (crop, borders) = crop_and_borders(cfg.zoom);
+    let route = Route {
+        source: Screen::capture(cfg.fps, D3D11_MEMORY),
+        convert: format!(
+            "{crop}d3d11convert add-borders={borders} \
+             ! video/x-raw{D3D11_MEMORY},format=NV12,width={w},height={h},pixel-aspect-ratio=1/1"
+        ),
+        memory: D3D11_MEMORY,
+    };
+    vec![(route, "copying the screen via the CPU")]
 }
 
 /// Set up the elements of [`gpu_routes`], if the pipeline has them.
