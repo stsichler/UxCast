@@ -1,8 +1,11 @@
 //! Screen and sound capture on Windows (Direct3D 11, WASAPI), and the way
 //! through graphics memory for hardware encoders.
 
+mod clock;
+
 use anyhow::Result;
 use gstreamer as gst;
+use gstreamer::prelude::*;
 
 use super::element_exists;
 use super::video::{Encoder, Route, VideoConfig, VideoSource, crop_and_borders};
@@ -12,6 +15,9 @@ pub const SYSTEM_AUDIO: &str = "wasapi2src loopback=true low-latency=true";
 
 /// Caps feature of frames in graphics memory.
 const D3D11_MEMORY: &str = "(memory:D3D11Memory)";
+
+/// Name of the element that captures the screen.
+const CAPTURE: &str = "capture";
 
 /// The screen to capture: the primary monitor.
 pub struct Screen;
@@ -29,7 +35,7 @@ impl Screen {
     /// `memory`: caps feature of the frames.
     fn capture(fps: u32, memory: &str) -> String {
         format!(
-            "d3d11screencapturesrc show-cursor=true \
+            "d3d11screencapturesrc name={CAPTURE} show-cursor=true \
              ! video/x-raw{memory},framerate={fps}/1,pixel-aspect-ratio=1/1"
         )
     }
@@ -70,7 +76,10 @@ pub fn gpu_routes(
     vec![(route, "copying the screen via the CPU")]
 }
 
-/// Set up the elements of [`gpu_routes`], if the pipeline has them.
-pub fn prepare(_pipeline: &gst::Pipeline) -> Result<()> {
+/// Capture in time with the screen, if the pipeline captures it.
+pub fn prepare(pipeline: &gst::Pipeline) -> Result<()> {
+    if pipeline.by_name(CAPTURE).is_some() {
+        pipeline.use_clock(Some(&clock::ScreenClock::default()));
+    }
     Ok(())
 }
