@@ -225,7 +225,7 @@ impl Encoder {
             // Every keyframe is an IDR frame by default
             #[cfg(windows)]
             Encoder::Qsv => format!(
-                "{element} rate-control=cbr b-frames=0 ref-frames=1 \
+                "{element} rate-control=cbr low-latency=true b-frames=0 ref-frames=1 \
                  bitrate={kbps} gop-size={gop} ! {caps},{profile}"
             ),
             #[cfg(windows)]
