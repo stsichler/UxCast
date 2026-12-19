@@ -372,9 +372,9 @@ impl Video {
         let raw = raw.context("no queue for raw frames")?;
         // The queue reports each raw frame that finds it full, and drops one
         let (tx, overruns) = std::sync::mpsc::channel();
-        let sink = self.pipeline.sink.clone();
+        let waiting = self.pipeline.waiting.clone();
         let handler = raw.connect("overrun", false, move |_| {
-            if sink.property::<u64>("current-level-buffers") >= ENCODED_QUEUE {
+            if waiting.load(Ordering::Relaxed) >= ENCODED_QUEUE {
                 let _ = tx.send(());
             }
             None

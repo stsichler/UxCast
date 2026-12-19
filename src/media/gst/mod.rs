@@ -23,6 +23,8 @@ pub use audio::Audio;
 pub use video::{Attempt, Capture, Encoder, Video, open};
 
 use std::ops::Deref;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -110,6 +112,9 @@ impl Unit {
 struct Pipeline {
     pipeline: gst::Pipeline,
     sink: gst_app::AppSink,
+    /// Buffers that reached `sink` and were not pulled yet. Its property
+    /// `current-level-buffers` is missing in GStreamer 1.24.
+    waiting: Arc<AtomicU64>,
 }
 
 impl Pipeline {
@@ -138,7 +143,18 @@ impl Pipeline {
             offer_buffer_pool(&repeat.static_pad("sink").context("no sink pad")?);
         }
         platform::prepare(&pipeline)?;
-        let p = Self { pipeline, sink };
+        let waiting = Arc::new(AtomicU64::new(0));
+        let arrived = waiting.clone();
+        let pad = sink.static_pad("sink").context("no sink pad")?;
+        pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+            arrived.fetch_add(1, Ordering::Relaxed);
+            gst::PadProbeReturn::Ok
+        });
+        let p = Self {
+            pipeline,
+            sink,
+            waiting,
+        };
         if p.pipeline.set_state(gst::State::Playing).is_err() {
             p.check_bus()?;
             bail!("cannot start pipeline: {description}");
@@ -150,6 +166,7 @@ impl Pipeline {
     fn pull(&self, timeout: Duration) -> Result<Option<gst::Sample>> {
         let t = gst::ClockTime::from_nseconds(timeout.as_nanos().try_into().unwrap_or(u64::MAX));
         if let Some(s) = self.sink.try_pull_sample(t) {
+            self.waiting.fetch_sub(1, Ordering::Relaxed);
             return Ok(Some(s));
         }
         self.check_bus()?;
