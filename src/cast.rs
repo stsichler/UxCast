@@ -63,6 +63,7 @@ struct Stats {
     video_frames: u64,
     video_bytes: u64,
     audio_frames: u64,
+    audio_bytes: u64,
     resent: u64,
     seconds: f64,
 }
@@ -86,22 +87,28 @@ pub fn run(opts: &Options) -> Result<()> {
     let timing = session.timing_requests();
     session.teardown()?;
     let mut parts = Vec::new();
-    if video.is_some() {
-        let kbps = if s.seconds > 0.0 {
-            s.video_bytes as f64 * 8.0 / s.seconds / 1000.0
+    let kbps = |bytes: u64| {
+        if s.seconds > 0.0 {
+            bytes as f64 * 8.0 / s.seconds / 1000.0
         } else {
             0.0
-        };
+        }
+    };
+    if video.is_some() {
         parts.push(format!(
-            "video {} frames ({}, {kbps:.0} kbit/s)",
-            s.video_frames, s.encoder
+            "video {} frames ({}, {:.0} kbit/s)",
+            s.video_frames,
+            s.encoder,
+            kbps(s.video_bytes)
         ));
     }
     if opts.audio.is_some() {
         let secs = s.audio_frames as f64 * FRAME_SAMPLES as f64 / f64::from(SAMPLE_RATE);
         parts.push(format!(
-            "audio {} frames ({secs:.1} s, {} resent)",
-            s.audio_frames, s.resent
+            "audio {} frames ({secs:.1} s, {:.0} kbit/s, {} resent)",
+            s.audio_frames,
+            kbps(s.audio_bytes),
+            s.resent
         ));
     }
     println!(
@@ -230,7 +237,7 @@ fn stream(
             })
         });
         let audio_thread = audio.map(|(mut stream, mut sender)| {
-            s.spawn(move || -> Result<(u64, u64)> {
+            s.spawn(move || -> Result<(u64, u64, u64)> {
                 let mut frames = 0;
                 while !STOP.load(Ordering::Relaxed) {
                     if let Some(f) = stream.next(POLL)? {
@@ -238,7 +245,7 @@ fn stream(
                         frames += 1;
                     }
                 }
-                Ok((frames, sender.resent()))
+                Ok((frames, sender.bytes(), sender.resent()))
             })
         });
 
@@ -274,7 +281,9 @@ fn stream(
         }
         if let Some(t) = audio_thread {
             match t.join().expect("audio thread panicked") {
-                Ok((frames, resent)) => (stats.audio_frames, stats.resent) = (frames, resent),
+                Ok((frames, bytes, resent)) => {
+                    (stats.audio_frames, stats.audio_bytes, stats.resent) = (frames, bytes, resent)
+                }
                 Err(e) => error = error.or(Some(e.context("audio"))),
             }
         }

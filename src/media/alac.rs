@@ -1,15 +1,18 @@
-//! Uncompressed ("verbatim") ALAC frames, 44100 Hz / 16 bit / stereo.
-//!
-//! AirPlay audio (compression type 2) carries one ALAC frame of
-//! [`FRAME_SAMPLES`] samples per packet. ALAC allows a frame to store its
-//! samples uncompressed; every decoder must accept that, so no real encoder is
-//! needed. Bandwidth is ~1.4 Mbit/s, which is fine on a LAN.
+//! Lossless ALAC encoder, 44100 Hz / 16 bit / stereo, [`FRAME_SAMPLES`] samples
+//! per frame, as AirPlay audio (compression type 2) carries them.
 //!
 //! Frame layout (bit stream, MSB first):
 //! element type (3) = 1 (CPE, stereo), element tag (4) = 0, unused (12),
-//! has-size (1) = 0, shift (2) = 0, escape (1) = 1 (uncompressed),
-//! then the samples interleaved L R L R ..., 16 bits each,
-//! then the end element (3) = 7, padded with zero bits to a whole byte.
+//! has-size (1) = 0, shift (2) = 0, escape (1).
+//! Escape = 1: the samples verbatim, interleaved L R L R ..., 16 bits each.
+//! Escape = 0: mixing shift (8) and weight (8) of the channels; for each
+//! channel prediction type (4) = 0, coefficient scale (4), Rice factor (3),
+//! order (5) and coefficients (16 each); then the Rice-coded prediction
+//! errors of each channel.
+//! Then the end element (3) = 7, padded with zero bits to a whole byte.
+//!
+//! The decoder adapts the coefficients after every sample; [`predict`] must do
+//! exactly the same. Frames do not depend on each other.
 
 /// Samples per channel in one frame; matches the receiver's magic cookie.
 pub const FRAME_SAMPLES: usize = 352;
@@ -31,28 +34,217 @@ pub const MAGIC_COOKIE: [u8; 36] = [
 const ID_CPE: u32 = 1;
 const ID_END: u32 = 7;
 
-/// Size in bytes of one encoded frame.
-pub const FRAME_BYTES: usize = (23 + FRAME_SAMPLES * CHANNELS * 16 + 3).div_ceil(8);
+/// Size in bytes of a frame with verbatim samples; compressed ones are smaller.
+const VERBATIM_BYTES: usize = (23 + FRAME_SAMPLES * CHANNELS * 16 + 3).div_ceil(8);
+/// Room for any frame, in whole AES blocks.
+pub const MAX_FRAME_BYTES: usize = VERBATIM_BYTES.next_multiple_of(16);
+
+/// Predict each sample from this many before it. More only enlarge the header:
+/// 4 compress music and speech as well as FLAC does with frames of this size.
+const ORDER: usize = 4;
+/// Coefficients are fractions of 2^SCALE.
+const SCALE: u32 = 9;
+/// Bits per sample after mixing the channels.
+const SAMPLE_BITS: u32 = 17;
+// Rice parameters, as in the magic cookie
+const RICE_HISTORY_MULT: u32 = 0x28;
+const RICE_INITIAL_HISTORY: u32 = 0x0a;
+const RICE_LIMIT: u32 = 0x0e;
 
 /// The samples of one frame, interleaved L R L R ...
 pub type Samples = [i16; FRAME_SAMPLES * CHANNELS];
+type Channel = [i32; FRAME_SAMPLES];
+/// Prediction coefficients, for the oldest sample first.
+type Coefficients = [i16; ORDER];
 
-/// Encode one frame.
-pub fn encode(samples: &Samples, out: &mut [u8; FRAME_BYTES]) {
-    let mut w = BitWriter::new(out);
+#[derive(Clone, Copy)]
+enum Mix {
+    /// Left and right as they are.
+    None,
+    /// (left + right) / 2 and left - right.
+    MidSide,
+}
+
+pub struct Encoder {
+    /// Frames so far.
+    count: u32,
+    /// Where the prediction of the last frame ended, for both ways to mix.
+    coefficients: [[Coefficients; CHANNELS]; 2],
+}
+
+impl Encoder {
+    pub fn new() -> Self {
+        let mut start = [0; ORDER];
+        start[ORDER - 3..].copy_from_slice(&[-64, -928, 1216]); // as Apple's encoder
+        Self {
+            count: 0,
+            coefficients: [[start; CHANNELS]; 2],
+        }
+    }
+
+    /// Encode one frame; returns its size in bytes.
+    ///
+    /// Bits that decoders ignore carry a counter, so that equal frames (such
+    /// as silence) differ: AirPlay encrypts equal frames equally.
+    pub fn encode(&mut self, samples: &Samples, out: &mut [u8; MAX_FRAME_BYTES]) -> usize {
+        let count = self.count;
+        self.count = count.wrapping_add(1);
+        let [none, mid_side] = &mut self.coefficients;
+        let mut other = [0; MAX_FRAME_BYTES];
+        let a = compress(samples, Mix::None, none, count, out);
+        let b = compress(samples, Mix::MidSide, mid_side, count, &mut other);
+        if a.min(b) >= VERBATIM_BYTES {
+            return verbatim(samples, count, out);
+        }
+        if b < a {
+            *out = other;
+        }
+        a.min(b)
+    }
+}
+
+fn put_header(w: &mut BitWriter, count: u32, escape: bool) {
     w.put(ID_CPE, 3);
     w.put(0, 4); // element instance tag
-    w.put(0, 12); // unused
+    w.put(0, 1); // unused, but UxPlay wants 0x20 as the first byte
+    w.put(count & 0x7ff, 11); // unused
     w.put(0, 1); // has-size: no, frame has the default length
     w.put(0, 2); // uncompressed bytes shift
-    w.put(1, 1); // escape: samples follow verbatim
+    w.put(escape.into(), 1);
+}
+
+fn verbatim(samples: &Samples, count: u32, out: &mut [u8]) -> usize {
+    let mut w = BitWriter::new(out);
+    put_header(&mut w, count, true);
     for &s in samples {
         w.put(u32::from(s as u16), 16);
     }
     w.put(ID_END, 3);
-    w.finish();
+    w.finish()
 }
 
+/// Returns the size, also if the frame did not fit into `out`.
+fn compress(
+    samples: &Samples,
+    mix: Mix,
+    coefficients: &mut [Coefficients; CHANNELS],
+    count: u32,
+    out: &mut [u8],
+) -> usize {
+    let mut w = BitWriter::new(out);
+    put_header(&mut w, count, false);
+    let mut channels = [[0; FRAME_SAMPLES]; CHANNELS];
+    for (i, lr) in samples.chunks_exact(CHANNELS).enumerate() {
+        let (l, r) = (i32::from(lr[0]), i32::from(lr[1]));
+        (channels[0][i], channels[1][i]) = match mix {
+            Mix::None => (l, r),
+            Mix::MidSide => (r + ((l - r) >> 1), l - r),
+        };
+    }
+    let (shift, weight) = match mix {
+        Mix::None => ((count >> 11) & 0xff, 0), // without weight, shift is unused
+        Mix::MidSide => (1, 1),
+    };
+    w.put(shift, 8);
+    w.put(weight, 8);
+    for c in coefficients.iter() {
+        w.put(0, 4);
+        w.put(SCALE, 4);
+        w.put(4, 3); // quarters of RICE_HISTORY_MULT
+        w.put(ORDER as u32, 5);
+        for &c in c.iter().rev() {
+            w.put(u32::from(c as u16), 16);
+        }
+    }
+    for (channel, coefficients) in channels.iter().zip(coefficients) {
+        put_errors(&mut w, &predict(channel, coefficients));
+    }
+    w.put(ID_END, 3);
+    w.finish()
+}
+
+/// Prediction errors; adapts the coefficients as the decoder does.
+fn predict(samples: &Channel, coefficients: &mut Coefficients) -> Channel {
+    let mut errors = [0; FRAME_SAMPLES];
+    errors[0] = samples[0];
+    for i in 1..=ORDER {
+        errors[i] = wrap(samples[i] - samples[i - 1]);
+    }
+    for (window, error) in samples.windows(ORDER + 2).zip(&mut errors[ORDER + 1..]) {
+        let (base, past, sample) = (window[0], &window[1..=ORDER], window[ORDER + 1]);
+        let sum = past.iter().zip(&*coefficients).fold(0i32, |sum, (p, &c)| {
+            sum.wrapping_add((p - base).wrapping_mul(c.into()))
+        });
+        let predicted = ((i64::from(sum) + (1 << (SCALE - 1))) >> SCALE) as i32;
+        let e = wrap(sample.wrapping_sub(predicted).wrapping_sub(base));
+        *error = e;
+
+        let mut rest = e;
+        for (j, (p, c)) in (1..).zip(past.iter().zip(&mut *coefficients)) {
+            if rest.wrapping_mul(e.signum()) <= 0 {
+                break;
+            }
+            let difference = base - p;
+            let sign = difference.signum() * e.signum();
+            *c = c.wrapping_sub(sign as i16);
+            rest = rest.wrapping_sub(((difference * sign) >> SCALE) * j);
+        }
+    }
+    errors
+}
+
+/// Sign-extend from [`SAMPLE_BITS`].
+fn wrap(v: i32) -> i32 {
+    v << (32 - SAMPLE_BITS) >> (32 - SAMPLE_BITS)
+}
+
+/// Adaptive Rice code; runs of zeros are coded as their length.
+fn put_errors(w: &mut BitWriter, errors: &Channel) {
+    let mut history = RICE_INITIAL_HISTORY;
+    let mut after_run = 0;
+    let mut i = 0;
+    while i < errors.len() {
+        let e = errors[i];
+        let value = ((e << 1) ^ (e >> 31)) as u32; // 0, -1, 1, -2, ... => 0, 1, 2, 3, ...
+        let k = ((history >> 9) + 3).ilog2();
+        put_rice(w, value - after_run, k, SAMPLE_BITS);
+        after_run = 0;
+        i += 1;
+        history = if value > 0xffff {
+            0xffff
+        } else {
+            history + value * RICE_HISTORY_MULT - ((history * RICE_HISTORY_MULT) >> 9)
+        };
+        if history < 128 && i < errors.len() {
+            let run = errors[i..].iter().take_while(|&&e| e == 0).count();
+            let k = 7 - history.max(1).ilog2() + ((history + 16) >> 6);
+            put_rice(w, run as u32, k, 16);
+            i += run;
+            after_run = 1; // the next value is not 0
+            history = 0;
+        }
+    }
+}
+
+fn put_rice(w: &mut BitWriter, value: u32, k: u32, bits: u32) {
+    let k = k.min(RICE_LIMIT);
+    let divisor = (1 << k) - 1;
+    let (quotient, rest) = (value / divisor, value % divisor);
+    if quotient > 8 {
+        w.put(0x1ff, 9);
+        w.put(value, bits);
+        return;
+    }
+    w.put(((1 << quotient) - 1) << 1, quotient + 1); // ones, then a zero
+    if k > 1 {
+        match rest {
+            0 => w.put(0, k - 1),
+            _ => w.put(rest + 1, k),
+        }
+    }
+}
+
+/// Writes bits; counts on when `out` is full.
 struct BitWriter<'a> {
     out: &'a mut [u8],
     len: usize,
@@ -71,7 +263,9 @@ impl<'a> BitWriter<'a> {
     }
 
     fn push(&mut self, byte: u8) {
-        self.out[self.len] = byte;
+        if let Some(b) = self.out.get_mut(self.len) {
+            *b = byte;
+        }
         self.len += 1;
     }
 
@@ -85,11 +279,12 @@ impl<'a> BitWriter<'a> {
         }
     }
 
-    fn finish(mut self) {
+    /// Returns the size in bytes.
+    fn finish(mut self) -> usize {
         if self.bits > 0 {
             self.push((self.acc << (8 - self.bits)) as u8);
         }
-        debug_assert_eq!(self.len, self.out.len());
+        self.len
     }
 }
 
@@ -97,32 +292,85 @@ impl<'a> BitWriter<'a> {
 mod tests {
     use super::*;
 
-    fn encoded(samples: &Samples) -> [u8; FRAME_BYTES] {
-        let mut out = [0xee; FRAME_BYTES];
-        encode(samples, &mut out);
-        out
+    const LEN: usize = FRAME_SAMPLES * CHANNELS;
+
+    /// Frames of very different sounds, interleaved.
+    fn sounds() -> Vec<Samples> {
+        let mut seed = 1u32;
+        let mut noise = move |amplitude: i32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 16) as i32 - 32768) * amplitude / 32768
+        };
+        let mut all = Vec::new();
+        for i in 0..40 {
+            let sine = |n: usize, f: f64, a: f64| {
+                let t = (i * FRAME_SAMPLES + n / 2) as f64 / f64::from(SAMPLE_RATE);
+                (t * f * std::f64::consts::TAU).sin() * a
+            };
+            let mut add = |f: &mut dyn FnMut(usize) -> i32| {
+                all.push(std::array::from_fn(|n| f(n).clamp(-32768, 32767) as i16));
+            };
+            add(&mut |_| 0);
+            add(&mut |n| sine(n, 440.0, 6553.0) as i32);
+            add(&mut |n| sine(n, 440.0 + 220.0 * (n % 2) as f64, 32767.0) as i32);
+            add(&mut |_| noise(32768));
+            add(&mut |_| noise(2));
+            add(&mut |n| sine(n, 97.0, 9000.0) as i32 + noise(300));
+            // the largest steps, both channels opposite
+            add(&mut |n| {
+                if (n / 2 / (i + 1) + n) % 2 == 0 {
+                    32767
+                } else {
+                    -32768
+                }
+            });
+            add(&mut |n| if n == 17 * i { -32768 } else { 0 });
+            add(&mut |n| if n < 8 * i { 0 } else { noise(1000) });
+            add(&mut |n| if n % 2 == 0 { noise(20000) } else { 0 });
+        }
+        all
     }
 
     #[test]
-    fn header_and_size() {
-        let out = encoded(&[0; FRAME_SAMPLES * CHANNELS]);
-        assert_eq!(FRAME_BYTES, 1412);
-        // UxPlay checks the first byte: 0x20 = CPE element
-        assert_eq!(out[0], 0x20);
-        assert_eq!(out[1], 0x00);
-        assert_eq!(out[2], 0x02); // escape bit, then the first sample bit (0)
-    }
-
-    #[test]
-    fn samples_are_big_endian_after_23_bits() {
-        let out = encoded(&std::array::from_fn(|i| if i == 0 { -1 } else { 0x1234 }));
-        // bit 23 starts the first sample (0xffff)
-        assert_eq!(out[2], 0x03);
+    fn verbatim_layout() {
+        let mut out = [0; MAX_FRAME_BYTES];
+        let samples = std::array::from_fn(|i| if i == 0 { -1 } else { 0x1234 });
+        assert_eq!(verbatim(&samples, 0x7ff, &mut out), 1412);
+        assert_eq!(out[0], 0x20); // CPE element
+        assert_eq!(out[1], 0xff); // counter: the 11 bits before has-size
+        // has-size, shift, escape bit, counter, first sample (bit 23 on)
+        assert_eq!(out[2], 0b1110_0011);
         assert_eq!(out[3], 0xff);
         assert_eq!(out[4], 0xfe); // last 7 bits of 0xffff, first bit of 0x1234
         // the last sample ends at bit 11286; end element (111) follows, then
         // zero padding: last 7 bits of 0x1234 (0110100) + 1, then 11 + 000000
-        assert_eq!(out[1410..], [0b0110_1001, 0b1100_0000]);
+        assert_eq!(out[1410..1412], [0b0110_1001, 0b1100_0000]);
+    }
+
+    #[test]
+    fn sizes() {
+        let mut encoder = Encoder::new();
+        let mut out = [0; MAX_FRAME_BYTES];
+        let mut size = |s: &Samples| encoder.encode(s, &mut out);
+        let sounds = sounds();
+        let kind = |k: usize| sounds.iter().skip(k).step_by(10);
+        assert!(kind(0).all(|s| size(s) < 64), "silence");
+        assert!(kind(3).all(|s| size(s) == VERBATIM_BYTES), "loud noise");
+        let sine: usize = kind(1).map(&mut size).sum();
+        assert!(sine / 40 < VERBATIM_BYTES / 2, "sine: {sine} bytes");
+    }
+
+    #[test]
+    fn equal_frames_differ_in_the_first_aes_block() {
+        let mut encoder = Encoder::new();
+        let mut seen = std::collections::HashSet::new();
+        // silence: 19 bits of counter
+        for _ in 0..5000 {
+            let mut out = [0; MAX_FRAME_BYTES];
+            encoder.encode(&[0; LEN], &mut out);
+            assert_eq!(out[0], 0x20, "UxPlay skips other frames");
+            assert!(seen.insert(out[..16].to_vec()));
+        }
     }
 
     /// The receiver decodes with FFmpeg's ALAC decoder (avdec_alac): frames
@@ -163,12 +411,15 @@ mod tests {
         src.set_caps(Some(&gst::Caps::from_str(&caps).unwrap()));
         pipeline.set_state(gst::State::Playing).unwrap();
 
-        let len = FRAME_SAMPLES * CHANNELS;
-        let input: Vec<i16> = (0..3 * len)
-            .map(|i| ((i as i64 * 7919) % 65536 - 32768) as i16)
-            .collect();
-        for chunk in input.chunks(len) {
-            let frame = encoded(chunk.try_into().unwrap());
+        let input = sounds();
+        let mut encoder = Encoder::new();
+        encoder.count = 2040; // the counter overflows into its second part
+        for samples in &input {
+            // the receiver gets the whole buffer, longer than the frame
+            let mut frame = [0; MAX_FRAME_BYTES];
+            let mut data = [0; MAX_FRAME_BYTES];
+            let len = encoder.encode(samples, &mut data);
+            frame[..len].copy_from_slice(&data[..len]);
             src.push_buffer(gst::Buffer::from_slice(frame)).unwrap();
         }
         src.end_of_stream().unwrap();
@@ -181,7 +432,9 @@ mod tests {
             );
         }
         pipeline.set_state(gst::State::Null).unwrap();
-        assert_eq!(output.len(), input.len());
-        assert!(output == input, "decoded samples differ");
+        assert_eq!(output.len(), input.len() * LEN);
+        for (i, (out, samples)) in output.chunks(LEN).zip(&input).enumerate() {
+            assert!(out == samples, "frame {i} differs (sound {})", i % 10);
+        }
     }
 }

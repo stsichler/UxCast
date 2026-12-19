@@ -2,7 +2,9 @@
 //! sync packets and resends on the control port.
 //!
 //! Data packet: `80 60 <seq:2> <rtp time:4> <ssrc:4>`, then the frame. Only
-//! whole 16-byte blocks are encrypted; the IV restarts with every packet.
+//! whole 16-byte blocks are encrypted; the IV restarts with every packet. So
+//! that listeners learn nothing, frames are padded to whole blocks, differ
+//! even if they sound equal ([`alac`]) and hide their size ([`Padding`]).
 //! Sync packet (about once a second): `90|80 d4 00 04 <rtp:4> <ntp:8>
 //! <next rtp:4>`: sample `rtp` belongs to sender time `ntp`.
 //! Resend request: `80 d5 <seq:2> <first:2> <count:2>`; reply: `80 d6 <seq:2>`
@@ -27,8 +29,53 @@ use crate::media::alac;
 
 const SYNC_INTERVAL: Duration = Duration::from_secs(1);
 const HEADER: usize = 12;
-/// A data packet: header and one ALAC frame.
-type Packet = [u8; HEADER + alac::FRAME_BYTES];
+/// Frame sizes are multiples of this. UxPlay ignores packets with 32 bytes.
+const SIZE_STEP: usize = 128;
+/// Packets until the size may shrink (~10 s).
+const SIZE_HOLD: usize = 1250;
+
+/// A data packet: header and one ALAC frame, padded with zeros.
+#[derive(Clone, Copy)]
+struct Packet {
+    data: [u8; HEADER + alac::MAX_FRAME_BYTES],
+    len: usize,
+}
+
+impl Packet {
+    fn bytes(&self) -> &[u8] {
+        &self.data[..self.len]
+    }
+}
+
+/// Chooses the packet size. Compressed frames are the larger the louder it
+/// is: their sizes would show a listener the rhythm of speech. So the size
+/// grows when needed, but shrinks only every [`SIZE_HOLD`] packets.
+#[derive(Default)]
+struct Padding {
+    size: usize,
+    /// Largest size needed since the last decision.
+    needed: usize,
+    packets: usize,
+}
+
+impl Padding {
+    /// Size of a packet's payload for a frame of `len` bytes.
+    fn size(&mut self, len: usize) -> usize {
+        let need = len.next_multiple_of(SIZE_STEP).min(alac::MAX_FRAME_BYTES);
+        self.needed = self.needed.max(need);
+        self.size = self.size.max(need);
+        let size = self.size;
+        self.packets += 1;
+        if self.packets == SIZE_HOLD {
+            *self = Self {
+                size: self.needed,
+                ..Self::default()
+            };
+        }
+        size
+    }
+}
+
 /// Packets kept for resends (~4 s of audio).
 const HISTORY: usize = 512;
 /// Sent packets by sequence number, oldest first; never grows.
@@ -39,6 +86,9 @@ pub struct AudioSender {
     control: Arc<UdpSocket>,
     cipher: Aes128,
     iv: [u8; 16],
+    encoder: alac::Encoder,
+    padding: Padding,
+    bytes: u64,
     seq: u16,
     rtp_base: u32,
     last_sync: Option<Instant>,
@@ -86,6 +136,9 @@ impl AudioSender {
             control,
             cipher: Aes128::new_from_slice(key).expect("16-byte key"),
             iv: *iv,
+            encoder: alac::Encoder::new(),
+            padding: Padding::default(),
+            bytes: 0,
             seq: u16::from_be_bytes(random()),
             rtp_base: u32::from_be_bytes(random()),
             last_sync: None,
@@ -101,6 +154,11 @@ impl AudioSender {
         self.resent.load(Ordering::Relaxed)
     }
 
+    /// Audio data sent, without resends.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     pub fn send(&mut self, frame: &AudioFrame) -> Result<()> {
         let rtp = self.rtp_base.wrapping_add(frame.position as u32);
         if self.last_sync.is_none_or(|t| t.elapsed() >= SYNC_INTERVAL) {
@@ -109,18 +167,25 @@ impl AudioSender {
                 .send(&sync_packet(first, rtp, clock::ntp(frame.time)))?;
             self.last_sync = Some(Instant::now());
         }
-        let mut packet: Packet = [0; HEADER + alac::FRAME_BYTES];
-        let (header, payload) = packet.split_first_chunk_mut::<HEADER>().unwrap();
+        let mut data = [0; HEADER + alac::MAX_FRAME_BYTES];
+        let (header, payload) = data.split_first_chunk_mut::<HEADER>().unwrap();
         header[..2].copy_from_slice(&[0x80, 0x60]);
         header[2..4].copy_from_slice(&self.seq.to_be_bytes());
         header[4..8].copy_from_slice(&rtp.to_be_bytes()); // then the ssrc: 0
-        let payload: &mut [u8; alac::FRAME_BYTES] =
+        let payload: &mut [u8; alac::MAX_FRAME_BYTES] =
             payload.try_into().expect("room for one ALAC frame");
-        alac::encode(&frame.samples, payload);
-        cbc_encrypt(&self.cipher, &self.iv, payload);
+        let len = self.encoder.encode(&frame.samples, payload);
+        payload[len..].fill(0); // the encoder may leave something there
+        let size = self.padding.size(len);
+        cbc_encrypt(&self.cipher, &self.iv, &mut payload[..size]);
+        let packet = Packet {
+            data,
+            len: HEADER + size,
+        };
         self.data
-            .send(&packet)
+            .send(packet.bytes())
             .context("cannot send audio packet")?;
+        self.bytes += packet.len as u64;
         let mut h = self.history.lock().unwrap();
         if h.len() == HISTORY {
             h.pop_front();
@@ -181,12 +246,14 @@ fn serve_resends(sock: &UdpSocket, history: &History, stop: &AtomicBool, resent:
         for i in 0..count {
             let want = first.wrapping_add(i);
             if let Some((_, packet)) = h.iter().find(|(s, _)| *s == want) {
-                let mut reply = [0; 4 + size_of::<Packet>()];
+                let packet = packet.bytes();
+                let mut reply = [0; 4 + HEADER + alac::MAX_FRAME_BYTES];
+                let reply = &mut reply[..4 + packet.len()];
                 reply[..2].copy_from_slice(&[0x80, 0xd6]);
                 reply[2..4].copy_from_slice(&seq.to_be_bytes());
                 reply[4..].copy_from_slice(packet);
                 seq = seq.wrapping_add(1);
-                if sock.send(&reply).is_ok() {
+                if sock.send(reply).is_ok() {
                     resent.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -223,6 +290,23 @@ mod tests {
             hex(&data),
             "c22124e039f48dcc7d73e1718be3b6cdc2936054357c1310ca03f16336fb8b97e0e7eef5fc"
         );
+    }
+
+    #[test]
+    fn packet_sizes_hide_the_loudness() {
+        let mut p = Padding::default();
+        assert_eq!(p.size(30), SIZE_STEP);
+        assert_eq!(p.size(700), 768);
+        for _ in 2..SIZE_HOLD {
+            assert_eq!(p.size(30), 768);
+        }
+        // now only as large as needed in the last period, which was 768
+        for _ in 0..SIZE_HOLD {
+            assert_eq!(p.size(30), 768);
+        }
+        assert_eq!(p.size(30), SIZE_STEP);
+        assert_eq!(p.size(1412), alac::MAX_FRAME_BYTES);
+        assert_eq!(alac::MAX_FRAME_BYTES % 16, 0);
     }
 
     #[test]
@@ -275,7 +359,7 @@ mod tests {
         )
         .unwrap();
         let frame = |i: u64| AudioFrame {
-            samples: [0x1234; alac::FRAME_SAMPLES * 2],
+            samples: [0; alac::FRAME_SAMPLES * 2],
             position: i * alac::FRAME_SAMPLES as u64,
             time: Duration::from_secs(100) + Duration::from_millis(8 * i),
         };
@@ -289,24 +373,23 @@ mod tests {
         let sync_rtp = u32::from_be_bytes(buf[4..8].try_into().unwrap());
         // three data packets with consecutive seq and rtp times
         let mut seqs = Vec::new();
+        let mut payloads = std::collections::HashSet::new();
         for i in 0..3u32 {
             let n = receiver_data.recv(&mut buf).unwrap();
-            assert_eq!((n, buf[0], buf[1]), (12 + alac::FRAME_BYTES, 0x80, 0x60));
+            assert_eq!((n, buf[0], buf[1]), (12 + SIZE_STEP, 0x80, 0x60));
+            payloads.insert(buf[12..28].to_vec());
             seqs.push(u16::from_be_bytes([buf[2], buf[3]]));
             let rtp = u32::from_be_bytes(buf[4..8].try_into().unwrap());
             assert_eq!(rtp, sync_rtp.wrapping_add(i * 352));
-            // last 4 bytes (1412 % 16) are clear: end of the ALAC frame
-            let mut clear = [0; alac::FRAME_BYTES];
-            alac::encode(&frame(0).samples, &mut clear);
-            assert_eq!(buf[n - 4..n], clear[clear.len() - 4..]);
         }
+        assert_eq!(payloads.len(), 3, "equal sound must not look equal");
         assert_eq!(seqs[1], seqs[0].wrapping_add(1));
         // ask for the second packet again
         let mut req = [0x80, 0xd5, 0, 1, 0, 0, 0, 1];
         req[4..6].copy_from_slice(&seqs[1].to_be_bytes());
         receiver_control.send_to(&req, from).unwrap();
         let n = receiver_control.recv(&mut buf).unwrap();
-        assert_eq!((n, buf[1]), (4 + 12 + alac::FRAME_BYTES, 0xd6));
+        assert_eq!((n, buf[1]), (4 + 12 + SIZE_STEP, 0xd6));
         assert_eq!(buf[6..8], seqs[1].to_be_bytes());
         for _ in 0..100 {
             if sender.resent() == 1 {

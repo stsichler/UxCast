@@ -40,7 +40,8 @@ second, and leave `-h265` off.
 
 - Screen: X11 or Wayland (via the desktop's ScreenCast portal), scaled to the
   output size with black bars, never stretched.
-- Sound: whatever the default output plays (PulseAudio or PipeWire).
+- Sound: whatever the default output plays (PulseAudio or PipeWire), compressed
+  without loss.
 - Video: H.264, or H.265 if the receiver accepts it (UxPlay `-h265`) and a
   hardware encoder works. Encoders: NVIDIA NVENC, VA-API (Intel, AMD),
   x264, OpenH264.
@@ -109,12 +110,11 @@ Trusted receivers are in `~/.config/uxcast/known_receivers`. Scripts can use
 `--accept-new`, which trusts unknown receivers without asking.
 
 Not hidden: that you are streaming, how much, the picture size and your host
-name. Silence can be told from sound, and roughly how loud it is.
+name.
 
 ## Limitations
 
 - No password (UxPlay `-pw`); use `-pin`.
-- Sound is sent uncompressed (about 1.4 Mbit/s).
 
 ## Development
 
