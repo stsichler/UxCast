@@ -5,6 +5,7 @@ use std::io::{BufWriter, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -20,10 +21,31 @@ const POLL: Duration = Duration::from_millis(100);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Held while `STOP` changes, so that [`stopped_within`] does not miss it.
+static STOP_LOCK: Mutex<()> = Mutex::new(());
+static STOPPED: Condvar = Condvar::new();
 
-/// Only stores to an atomic, so it is safe in signal handlers.
 fn stop() {
+    let _lock = STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     STOP.store(true, Ordering::Relaxed);
+    STOPPED.notify_all();
+}
+
+/// Wait for [`stop`], at most for `time`. Returns whether it was called.
+fn stopped_within(time: Duration) -> bool {
+    let lock = STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let running = |_: &mut ()| !STOP.load(Ordering::Relaxed);
+    let _lock = STOPPED.wait_timeout_while(lock, time, running);
+    STOP.load(Ordering::Relaxed)
+}
+
+/// Stops everything when a thread ends, even if it panics.
+struct StopAtEnd;
+
+impl Drop for StopAtEnd {
+    fn drop(&mut self) {
+        stop();
+    }
 }
 
 /// End the process if stopping takes longer than [`STOP_TIMEOUT`], e.g.
@@ -201,6 +223,7 @@ fn stream(
     std::thread::scope(|s| {
         let video_thread = video.map(|(mut stream, mut sender)| {
             s.spawn(move || -> Result<(String, u64, u64)> {
+                let _stop = StopAtEnd;
                 let (mut frames, mut codec_data) = (0, Vec::new());
                 while !STOP.load(Ordering::Relaxed) {
                     if stream.closed() {
@@ -229,6 +252,7 @@ fn stream(
         });
         let audio_thread = audio.map(|(mut stream, mut sender)| {
             s.spawn(move || -> Result<(u64, u64, u64)> {
+                let _stop = StopAtEnd;
                 let mut frames = 0;
                 while !STOP.load(Ordering::Relaxed) {
                     if let Some(f) = stream.next(POLL)? {
@@ -242,12 +266,13 @@ fn stream(
 
         let mut error = None;
         let mut next_feedback = Instant::now() + FEEDBACK_INTERVAL;
-        while !STOP.load(Ordering::Relaxed)
-            && !video_thread.as_ref().is_some_and(|t| t.is_finished())
-            && !audio_thread.as_ref().is_some_and(|t| t.is_finished())
-            && !end.is_some_and(|e| Instant::now() >= e)
-        {
-            std::thread::sleep(POLL);
+        loop {
+            let until = end.map_or(next_feedback, |e| e.min(next_feedback));
+            if stopped_within(until.saturating_duration_since(Instant::now()))
+                || end.is_some_and(|e| Instant::now() >= e)
+            {
+                break;
+            }
             if Instant::now() >= next_feedback {
                 if let Err(e) = session.feedback() {
                     error = Some(e.context("receiver does not answer"));
@@ -256,7 +281,7 @@ fn stream(
                 next_feedback += FEEDBACK_INTERVAL;
             }
         }
-        STOP.store(true, Ordering::Relaxed);
+        stop();
         tray::hide();
         exit_if_stuck();
         let mut stats = Stats {

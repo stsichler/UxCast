@@ -25,6 +25,9 @@ const ENCODED_QUEUE: u64 = 8;
 /// Raw frames that can wait for the encoder.
 const RAW_QUEUE: u32 = 2;
 
+/// Frames dropped while [`Video::fill_queues`] fills the queues.
+const DROPPED_FRAMES: u32 = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Encoder {
     #[cfg_attr(
@@ -364,21 +367,36 @@ impl Video {
     /// Let all queues fill up once, as if the network stalled. Then all
     /// buffers exist, also those of encoder and graphics driver, and memory
     /// use stays the same from now on. Starts over with a new keyframe.
-    pub fn fill_queues(&mut self, fps: u32) -> Result<()> {
+    pub fn fill_queues(&mut self) -> Result<()> {
         let raw = self.pipeline.pipeline.by_name("raw");
         let raw = raw.context("no queue for raw frames")?;
-        let start = Instant::now();
-        let full = || {
-            self.pipeline.sink.property::<u64>("current-level-buffers") >= ENCODED_QUEUE
-                && raw.property::<u32>("current-level-buffers") >= RAW_QUEUE
-        };
-        // Raw frames may not queue up if the screen does not change
-        while !full() && start.elapsed() < FILL_TIMEOUT {
-            std::thread::sleep(Duration::from_millis(5));
+        // The queue reports each raw frame that finds it full, and drops one
+        let (tx, overruns) = std::sync::mpsc::channel();
+        let sink = self.pipeline.sink.clone();
+        let handler = raw.connect("overrun", false, move |_| {
+            if sink.property::<u64>("current-level-buffers") >= ENCODED_QUEUE {
+                let _ = tx.send(());
+            }
+            None
+        });
+        // Dropped frames need buffers, too, so wait for some. There may be
+        // none if the screen does not change.
+        let end = Instant::now() + FILL_TIMEOUT;
+        for _ in 0..DROPPED_FRAMES {
+            let left = end.saturating_duration_since(Instant::now());
+            if overruns.recv_timeout(left).is_err() {
+                break;
+            }
         }
-        // The source holds one more, and one is dropped for each new one
-        std::thread::sleep(Duration::from_secs(2) / fps.max(1));
+        raw.disconnect(handler);
         while self.pipeline.pull(Duration::ZERO)?.is_some() {}
+        let next = || {
+            let unit = self.pipeline.next(FIRST_FRAME_TIMEOUT)?;
+            unit.context("no video frame within 5 s")
+        };
+        // Skip what was captured before the dropped frames: no gap later on
+        let drained = crate::clock::now();
+        while next()?.time < drained {}
         // The encoder announces the keyframe we ask for; others may come first
         let announced = Arc::new(AtomicBool::new(false));
         let pad = self.pipeline.sink.static_pad("sink");
@@ -399,8 +417,7 @@ impl Video {
         self.pipeline.sink.send_event(event);
         let asked = Instant::now();
         loop {
-            let unit = self.pipeline.next(FIRST_FRAME_TIMEOUT)?;
-            let unit = unit.context("no keyframe within 5 s")?;
+            let unit = next()?;
             let ours = announced.load(Ordering::Relaxed) || asked.elapsed() > FILL_TIMEOUT;
             if ours && unit.keyframe {
                 if let Some(probe) = probe {
@@ -796,8 +813,8 @@ mod tests {
         }
         let span = frames[59].time - frames[0].time;
         assert!(
-            (1900..2050).contains(&span.as_millis()),
-            "59 frames at 30 fps, got {span:?}"
+            (1900..2000).contains(&span.as_millis()),
+            "59 frames at 30 fps without a gap, got {span:?}"
         );
         let keys: Vec<usize> = frames
             .iter()

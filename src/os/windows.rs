@@ -51,8 +51,8 @@ unsafe extern "system" fn on_console_event(event: u32) -> BOOL {
     1
 }
 
-/// Call `stop` on Ctrl+C or when the process is asked to end. It must be
-/// quick, e.g. only store to an atomic.
+/// Call `stop` on Ctrl+C or when the process is asked to end, in a thread of
+/// Windows for this.
 pub fn on_stop_request(stop: fn()) {
     let _ = STOP.set(stop);
     // SAFETY: the handler only reads an initialised `OnceLock`

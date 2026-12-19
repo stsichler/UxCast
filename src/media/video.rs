@@ -190,7 +190,7 @@ impl VideoStream {
         if s.next(FIRST_FRAME_TIMEOUT)?.is_none() {
             bail!("no video frame within 5 s");
         }
-        s.source.fill_queues(cfg.fps)?;
+        s.source.fill_queues()?;
         s.next(FIRST_FRAME_TIMEOUT)?.context("no keyframe")?;
         // Nobody has seen the first frame with the codec data, and NVENC does
         // not repeat it in this keyframe

@@ -2,17 +2,20 @@
 //! window with a thread of its own. Without a taskbar nothing happens.
 
 use std::mem::{size_of, size_of_val, zeroed};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, KEY_READ, REG_DWORD, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey,
-    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_DWORD, REG_NOTIFY_CHANGE_LAST_SET,
+    REG_NOTIFY_CHANGE_NAME, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
+    RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegSetKeyValueW,
 };
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetSystemMetricsForDpi,
     SetThreadDpiAwarenessContext,
@@ -191,6 +194,9 @@ fn add(window: HWND) {
 /// Where Windows 11 keeps the settings of each icon (not documented).
 const ICON_SETTINGS: &str = "Control Panel\\NotifyIconSettings";
 
+/// Time the taskbar gets to create the settings of a new icon.
+const SETTINGS_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Show the icon on the taskbar itself: Windows 11 hides new icons behind an
 /// arrow, but the user should see that the screen is being sent. Changes
 /// nothing once the user has chosen.
@@ -198,27 +204,84 @@ fn keep_visible() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    let Some(changes) = Changes::of_icon_settings() else {
+        return;
+    };
     // The taskbar creates the settings when it sees an icon for the first time
-    for _ in 0..30 {
+    let end = Instant::now() + SETTINGS_TIMEOUT;
+    loop {
+        // Before looking, so that no change is missed
+        changes.watch();
         if let Some(settings) = find_settings(&exe) {
-            let name = wide("IsPromoted");
             if number(&settings, "IsPromoted").is_none() {
-                let on = 1u32;
-                // SAFETY: zero-terminated strings; the size is that of `on`
-                unsafe {
-                    RegSetKeyValueW(
-                        HKEY_CURRENT_USER,
-                        wide(&settings).as_ptr(),
-                        name.as_ptr(),
-                        REG_DWORD,
-                        (&raw const on).cast(),
-                        size_of_val(&on) as u32,
-                    )
-                };
+                set_number(&settings, "IsPromoted", 1);
             }
             return;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        if !changes.wait(end.saturating_duration_since(Instant::now())) {
+            return;
+        }
+    }
+}
+
+fn set_number(key: &str, name: &str, value: u32) {
+    // SAFETY: zero-terminated strings; the size is that of `value`
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            REG_DWORD,
+            (&raw const value).cast(),
+            size_of_val(&value) as u32,
+        )
+    };
+}
+
+/// Tells when something in a registry key changes.
+struct Changes {
+    key: HKEY,
+    event: OwnedHandle,
+}
+
+impl Changes {
+    /// `None` if this Windows has no such settings.
+    fn of_icon_settings() -> Option<Self> {
+        let path = wide(ICON_SETTINGS);
+        let mut key = null_mut();
+        // SAFETY: zero-terminated string and valid pointer; key and event are
+        // ours if there is no error
+        unsafe {
+            let event = CreateEventW(null(), 0, 0, null());
+            if event.is_null() {
+                return None;
+            }
+            let event = OwnedHandle::from_raw_handle(event);
+            let rc = RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_NOTIFY, &mut key);
+            (rc == ERROR_SUCCESS).then_some(Self { key, event })
+        }
+    }
+
+    /// Report the next change. Needed again after each one.
+    fn watch(&self) {
+        let what = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET;
+        // SAFETY: open key and valid event
+        unsafe { RegNotifyChangeKeyValue(self.key, 1, what, self.event.as_raw_handle(), 1) };
+    }
+
+    /// Wait for a change. Returns whether there was one.
+    fn wait(&self, time: Duration) -> bool {
+        // SAFETY: valid event
+        let rc =
+            unsafe { WaitForSingleObject(self.event.as_raw_handle(), time.as_millis() as u32) };
+        rc == WAIT_OBJECT_0
+    }
+}
+
+impl Drop for Changes {
+    fn drop(&mut self) {
+        // SAFETY: open key, not used any more
+        unsafe { RegCloseKey(self.key) };
     }
 }
 

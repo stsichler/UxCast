@@ -1,7 +1,8 @@
 //! Linux: libc, XDG directories.
 
 use std::fs::{DirBuilder, File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -19,20 +20,41 @@ pub fn monotonic_time() -> Duration {
     Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
 }
 
-static STOP: OnceLock<fn()> = OnceLock::new();
+/// Signals go through this pipe to a thread: little is allowed in a handler.
+static SIGNALS: OnceLock<OwnedFd> = OnceLock::new();
 
 extern "C" fn on_signal(_: libc::c_int) {
-    if let Some(stop) = STOP.get() {
-        stop();
+    if let Some(pipe) = SIGNALS.get() {
+        // SAFETY: one valid byte; the interrupted code finds its `errno` again
+        unsafe {
+            let errno = *libc::__errno_location();
+            libc::write(pipe.as_raw_fd(), [0u8].as_ptr().cast(), 1);
+            *libc::__errno_location() = errno;
+        }
     }
 }
 
-/// Call `stop` on Ctrl+C or when the process is asked to end. It must be
-/// async-signal-safe, e.g. only store to an atomic.
+/// Call `stop` on Ctrl+C or when the process is asked to end, each time in a
+/// thread for this.
 pub fn on_stop_request(stop: fn()) {
-    let _ = STOP.set(stop);
+    let mut ends = [0; 2];
+    // SAFETY: room for two descriptors, which are ours if there is no error
+    let (mut read, write) = unsafe {
+        if libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return; // signals end the process at once, as usual
+        }
+        (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
+    };
+    if SIGNALS.set(write).is_err() {
+        return;
+    }
+    std::thread::spawn(move || {
+        while read.read_exact(&mut [0]).is_ok() {
+            stop();
+        }
+    });
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: the handler reads an initialised `OnceLock` and calls `stop`,
+    // SAFETY: the handler reads an initialised `OnceLock` and calls `write`,
     // both of which are async-signal-safe
     unsafe {
         libc::signal(libc::SIGINT, handler);
@@ -86,6 +108,8 @@ pub fn is_wayland_session() -> bool {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Instant;
 
     use super::*;
 
@@ -100,5 +124,22 @@ mod tests {
         let modes = (mode(&dir), mode(&file));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(modes, (0o700, 0o600));
+    }
+
+    #[test]
+    fn signals_call_stop() {
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        on_stop_request(|| {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        });
+        let start = Instant::now();
+        for n in 1..=2 {
+            // SAFETY: the signal has a handler
+            unsafe { libc::raise(libc::SIGTERM) };
+            while CALLS.load(Ordering::Relaxed) < n {
+                assert!(start.elapsed() < Duration::from_secs(5), "signal {n}");
+                std::thread::yield_now();
+            }
+        }
     }
 }
