@@ -6,11 +6,15 @@
 //! delimiters are removed; UxPlay does not expect them.
 
 use std::io::Write;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use gstreamer as gst;
+use gstreamer::prelude::*;
+use gstreamer_video as gst_video;
 
 use super::h264;
 use super::platform::{self, Screen};
@@ -18,6 +22,15 @@ use super::{Pipeline, REPEAT, element_exists, fill};
 
 /// Time the encoder gets to deliver its first frame before it counts as broken.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Limit for filling all queues at the start.
+const FILL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Encoded frames that can wait for the network.
+const ENCODED_QUEUE: u64 = 8;
+
+/// Raw frames that can wait for the encoder.
+const RAW_QUEUE: u32 = 2;
 
 /// Initial size of reused buffers for one encoded frame; enough for usual
 /// keyframes, so that they do not grow while streaming.
@@ -335,8 +348,8 @@ impl VideoConfig {
         // the leaky queue drops raw frames when the encoder falls behind;
         // encoded frames are never dropped (that would break the stream)
         format!(
-            "{source} ! queue leaky=downstream max-size-buffers=2 max-size-bytes=0 max-size-time=0 \
-             ! {convert}{repeat} ! {} ! appsink name=sink sync=false max-buffers=8 drop=false",
+            "{source} ! queue name=raw leaky=downstream max-size-buffers={RAW_QUEUE} max-size-bytes=0 max-size-time=0 \
+             ! {convert}{repeat} ! {} ! appsink name=sink sync=false max-buffers={ENCODED_QUEUE} drop=false",
             encoder.pipeline_part(codec, self)
         )
     }
@@ -456,14 +469,13 @@ impl VideoStream {
             bail!("no video encoder found (GStreamer: {})", names.join(", "));
         }
         let (src, mut screen) = cfg.source()?;
-        let fill = (cfg.zoom == Zoom::Fill).then_some((cfg.width, cfg.height));
         let several = candidates.len() > 1;
         let repeat = screen.as_ref().is_some_and(Screen::only_changes);
         let mut error = None;
         for (codec, encoder) in candidates {
             for (route, warning) in platform::gpu_routes(cfg, &src, screen.as_ref(), encoder) {
                 let pipeline = cfg.pipeline(&route, repeat, codec, encoder);
-                match Self::try_start(&pipeline, fill, codec, encoder) {
+                match Self::try_start(cfg, &pipeline, codec, encoder) {
                     Ok(mut s) => {
                         s.screen = screen.take();
                         return Ok(s);
@@ -473,7 +485,7 @@ impl VideoStream {
             }
             let route = Route::system_memory(cfg, &src, encoder);
             let pipeline = cfg.pipeline(&route, repeat, codec, encoder);
-            match Self::try_start(&pipeline, fill, codec, encoder) {
+            match Self::try_start(cfg, &pipeline, codec, encoder) {
                 Ok(mut s) => {
                     s.screen = screen.take();
                     return Ok(s);
@@ -492,11 +504,12 @@ impl VideoStream {
     }
 
     fn try_start(
+        cfg: &VideoConfig,
         description: &str,
-        fill: Option<(u32, u32)>,
         codec: Codec,
         encoder: Encoder,
     ) -> Result<Self> {
+        let fill = (cfg.zoom == Zoom::Fill).then_some((cfg.width, cfg.height));
         let pipeline = Pipeline::start_filling(description, fill)?;
         let mut s = Self {
             pipeline,
@@ -517,8 +530,64 @@ impl VideoStream {
         if s.next(FIRST_FRAME_TIMEOUT)?.is_none() {
             bail!("no video frame within 5 s");
         }
+        s.fill_queues(cfg.fps)?;
         s.pending = true;
         Ok(s)
+    }
+
+    /// Let all queues fill up once, as if the network stalled. Then all
+    /// buffers exist, also those of encoder and graphics driver, and memory
+    /// use stays the same from now on. Starts over with a new keyframe.
+    fn fill_queues(&mut self, fps: u32) -> Result<()> {
+        let raw = self.pipeline.pipeline.by_name("raw");
+        let raw = raw.context("no queue for raw frames")?;
+        let start = Instant::now();
+        let full = || {
+            self.pipeline.sink.property::<u64>("current-level-buffers") >= ENCODED_QUEUE
+                && raw.property::<u32>("current-level-buffers") >= RAW_QUEUE
+        };
+        // Raw frames may not queue up if the screen does not change
+        while !full() && start.elapsed() < FILL_TIMEOUT {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The source holds one more, and one is dropped for each new one
+        std::thread::sleep(Duration::from_secs(2) / fps.max(1));
+        while self.pipeline.pull(Duration::ZERO)?.is_some() {}
+        // The encoder announces the keyframe we ask for; others may come first
+        let announced = Arc::new(AtomicBool::new(false));
+        let pad = self.pipeline.sink.static_pad("sink");
+        let pad = pad.context("no sink pad")?;
+        let seen = announced.clone();
+        let probe = pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+            if info
+                .event()
+                .is_some_and(|e| gst_video::ForceKeyUnitEvent::is(e))
+            {
+                seen.store(true, Ordering::Relaxed);
+            }
+            gst::PadProbeReturn::Ok
+        });
+        let event = gst_video::UpstreamForceKeyUnitEvent::builder()
+            .all_headers(true)
+            .build();
+        self.pipeline.sink.send_event(event);
+        let asked = Instant::now();
+        loop {
+            let sample = self.pipeline.pull(FIRST_FRAME_TIMEOUT)?;
+            let sample = sample.context("no keyframe within 5 s")?;
+            let ours = announced.load(Ordering::Relaxed) || asked.elapsed() > FILL_TIMEOUT;
+            if ours && sample.buffer().is_some_and(is_keyframe) {
+                if let Some(probe) = probe {
+                    pad.remove_probe(probe);
+                }
+                self.take(&sample)?;
+                // Nobody has seen the first frame with the codec data, and
+                // NVENC does not repeat it in this keyframe
+                let record = codec_data(self.codec, &self.sets.current);
+                self.frame.codec_data = Some(record.context("invalid parameter sets")?);
+                return Ok(());
+            }
+        }
     }
 
     /// Whether the desktop has ended the capture; the last picture would be
@@ -546,6 +615,12 @@ impl VideoStream {
         let Some(sample) = self.pipeline.pull(timeout)? else {
             return Ok(None);
         };
+        self.take(&sample)?;
+        Ok(Some(&self.frame))
+    }
+
+    /// Make a sample the current frame.
+    fn take(&mut self, sample: &gst::Sample) -> Result<()> {
         let buffer = sample.buffer().context("video sample without buffer")?;
         clean_au(
             self.codec,
@@ -562,11 +637,15 @@ impl VideoStream {
         }
         self.frame.time = self
             .pipeline
-            .clock_time(&sample)
+            .clock_time(sample)
             .context("video frame without timestamp")?;
-        self.frame.keyframe = !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT);
-        Ok(Some(&self.frame))
+        self.frame.keyframe = is_keyframe(buffer);
+        Ok(())
     }
+}
+
+fn is_keyframe(buffer: &gst::BufferRef) -> bool {
+    !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT)
 }
 
 /// The parameter sets in use (4-byte lengths); encoders repeat the same ones
@@ -848,7 +927,6 @@ pub fn write_annex_b(w: &mut impl Write, codec_data: &[u8], frame: &VideoFrame) 
 pub mod tests {
     use super::*;
     use crate::media::missing;
-    use gstreamer::prelude::*;
     use std::sync::{Mutex, MutexGuard};
 
     /// One test at a time with hardware encoders: GeForce cards allow only a
@@ -984,6 +1062,33 @@ pub mod tests {
         frames(15);
         let operations = crate::heap_count::heap_operations(|| frames(30));
         assert_eq!(operations, 0);
+    }
+
+    /// If the network stalls, all queues fill up; the buffers for that must
+    /// exist already. Run alone, other tests allocate, too:
+    /// `cargo test -- --ignored --test-threads=1 stall`.
+    #[test]
+    #[ignore]
+    fn no_new_blocks_after_a_stall() {
+        let wanted = std::env::var("STALL_ENCODER").unwrap_or("x264".into());
+        let encoder = <Encoder as clap::ValueEnum>::from_str(&wanted, true).unwrap();
+        let cfg = VideoConfig {
+            encoder,
+            ..Default::default()
+        };
+        let mut s = VideoStream::start(&cfg).unwrap();
+        let mut frames = |n| {
+            for _ in 0..n {
+                let frame = s.next(Duration::from_secs(2)).unwrap();
+                assert!(frame.is_some(), "frame within 2 s");
+            }
+        };
+        frames(90);
+        let before = crate::media::recycle::allocated();
+        std::thread::sleep(Duration::from_secs(2));
+        frames(90);
+        let after = crate::media::recycle::allocated();
+        assert_eq!(before, after, "{wanted}");
     }
 
     #[test]
@@ -1229,7 +1334,7 @@ pub mod tests {
                    ! capssetter caps=video/x-raw,framerate=30/1";
         let route = Route::system_memory(&cfg, src, Encoder::X264);
         let pipeline = cfg.pipeline(&route, true, Codec::H264, Encoder::X264);
-        let mut s = VideoStream::try_start(&pipeline, None, Codec::H264, Encoder::X264).unwrap();
+        let mut s = VideoStream::try_start(&cfg, &pipeline, Codec::H264, Encoder::X264).unwrap();
         // scaling gets a buffer pool
         let repeat = s.pipeline.pipeline.by_name(REPEAT).unwrap();
         let pad = repeat.static_pad("sink").unwrap();
@@ -1315,7 +1420,12 @@ pub mod tests {
             .filter(|(_, f)| f.keyframe)
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(keys, [0, 15, 30, 45], "keyframe every 15 frames");
+        // Asked for a keyframe at the start, NVENC sends two in a row
+        let twice = encoder == Encoder::Nvenc && keys == [0, 1, 16, 31, 46];
+        assert!(
+            twice || keys == [0, 15, 30, 45],
+            "keyframe every 15 frames, got {keys:?}"
+        );
         for f in &frames {
             let types = f.nal_types();
             assert!(!types.contains(&codec.aud()));

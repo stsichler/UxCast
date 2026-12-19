@@ -26,6 +26,9 @@ const HEADER: usize = 64;
 /// Free blocks by size class (log2 of the size), last used first.
 struct Blocks {
     free: [Mutex<Option<NonNull<Block>>>; Self::CLASSES],
+    /// Blocks allocated so far by size class.
+    #[cfg(test)]
+    allocated: [std::sync::atomic::AtomicUsize; Self::CLASSES],
 }
 
 // SAFETY: free blocks belong to the list alone, which is behind a mutex
@@ -39,6 +42,8 @@ impl Blocks {
     const fn new() -> Self {
         Self {
             free: [const { Mutex::new(None) }; Self::CLASSES],
+            #[cfg(test)]
+            allocated: [const { std::sync::atomic::AtomicUsize::new(0) }; Self::CLASSES],
         }
     }
 
@@ -68,6 +73,11 @@ impl Blocks {
             return Some(block);
         }
         drop(free);
+        self.allocate(class)
+    }
+
+    /// A new block.
+    fn allocate(&self, class: usize) -> Option<NonNull<Block>> {
         let layout = Layout::from_size_align(1 << class, HEADER).ok()?;
         // SAFETY: the size is not 0; the block is large enough for `Block`
         unsafe {
@@ -75,7 +85,18 @@ impl Blocks {
                 handle_alloc_error(layout)
             };
             block.write(Block { next: None, class });
+            #[cfg(test)]
+            self.allocated[class].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Some(block)
+        }
+    }
+
+    /// Have `count` more free blocks for `size` bytes.
+    fn reserve(&self, size: usize, count: usize) {
+        for _ in 0..count {
+            let block = Self::class(size + HEADER).and_then(|c| self.allocate(c));
+            // SAFETY: new and unused
+            unsafe { self.give_back(block.expect("valid size")) };
         }
     }
 
@@ -170,10 +191,29 @@ glib::wrapper! {
     pub struct Recycler(ObjectSubclass<imp::Recycler>) @extends gst::Allocator, gst::Object;
 }
 
+/// Size and number of the blocks allocated so far.
+#[cfg(test)]
+pub fn allocated() -> Vec<(usize, usize)> {
+    let count = |a: &std::sync::atomic::AtomicUsize| a.load(std::sync::atomic::Ordering::Relaxed);
+    let all = BLOCKS.allocated.iter().map(count).enumerate();
+    all.filter(|(_, n)| *n > 0)
+        .map(|(class, n)| (1 << class, n))
+        .collect()
+}
+
+/// Small blocks to begin with: enough for the sound that can queue up.
+const SMALL_BLOCKS: usize = 128;
+/// The same for encoded frames: 8 can queue up, a few are being worked on.
+const FRAME_BLOCKS: usize = 12;
+
 /// Make all of GStreamer reuse its buffers in system memory.
 pub fn install() {
     static ONCE: Once = Once::new();
-    ONCE.call_once(|| glib::Object::new::<Recycler>().set_default());
+    ONCE.call_once(|| {
+        BLOCKS.reserve(0, SMALL_BLOCKS);
+        BLOCKS.reserve(100_000, FRAME_BLOCKS);
+        glib::Object::new::<Recycler>().set_default();
+    });
 }
 
 #[cfg(test)]
@@ -195,6 +235,20 @@ mod tests {
         }
         assert_eq!(blocks.take(5000).unwrap(), a, "last used first");
         assert_eq!(blocks.take(5000).unwrap(), b);
+    }
+
+    #[test]
+    fn reserved_blocks_are_used_first() {
+        let blocks = Blocks::new();
+        let allocated = || blocks.allocated[20].load(std::sync::atomic::Ordering::Relaxed);
+        blocks.reserve(10_000, 2);
+        assert_eq!(allocated(), 2);
+        let taken = [10_000, 20_000].map(|size| blocks.take(size).unwrap());
+        assert_eq!(allocated(), 2);
+        for block in taken {
+            // SAFETY: taken above and unused
+            unsafe { blocks.give_back(block) };
+        }
     }
 
     #[test]
