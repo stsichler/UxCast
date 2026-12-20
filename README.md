@@ -1,6 +1,9 @@
-<img src="data/uxcast.svg" alt="" width="128" align="right">
-
-# UxCast
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="data/uxcast-logo-dark.svg">
+    <img src="data/uxcast-logo.svg" alt="UxCast" width="440">
+  </picture>
+</p>
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-lightgrey.svg) ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-blue.svg) ![Made with AI](https://img.shields.io/badge/Made%20with-AI-orange.svg)
 
@@ -9,8 +12,8 @@ machine**, e.g. a Raspberry Pi on a TV. The receiver is
 [UxPlay](https://github.com/FDH2/UxPlay), the open-source AirPlay server.
 
 > **Made entirely with AI:** UxCast is vibe-coded – all of its code, tests and
-> documentation, and its icon, were written by [Claude](https://claude.ai)
-> (Anthropic), directed by its author.
+> documentation were written by [Claude](https://claude.ai) (Anthropic),
+> directed by its author. Claude also drew the logo, from a draft by ChatGPT.
 
 ```console
 $ uxcast cast "Living Room"
@@ -147,7 +150,9 @@ something gets in your way, please open an issue.
 [GPL-3.0-or-later](LICENSE)
 
 The panel icon is based on `screen-shared-symbolic` from the Adwaita icon theme
-by the [GNOME Project](https://www.gnome.org).
+by the [GNOME Project](https://www.gnome.org). The letters of the logo are based
+on the font [Montserrat](https://github.com/JulietaUla/Montserrat) (SIL Open
+Font License 1.1).
 
 UxCast is not affiliated with or endorsed by Apple. AirPlay and Apple TV are
 trademarks of Apple Inc.
