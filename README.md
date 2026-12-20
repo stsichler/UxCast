@@ -13,7 +13,7 @@ machine**, e.g. a Raspberry Pi on a TV. The receiver is
 
 > **Made entirely with AI:** UxCast is vibe-coded – all of its code, tests and
 > documentation were written by [Claude](https://claude.ai) (Anthropic),
-> directed by its author. Claude also drew the logo, from a draft by ChatGPT.
+> directed by its author.
 
 ```console
 $ uxcast cast "Living Room"
