@@ -42,6 +42,7 @@ gstreamer-allocators = { version = "0.24", features = ["v1_16"] }
 libc = "0.2"
 mdns-sd = "0.23"
 wayland-client = "0.31"
+x11rb = { version = "0.13", features = ["randr"] }
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 [target.'cfg(windows)'.dependencies]

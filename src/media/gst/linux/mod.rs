@@ -6,6 +6,7 @@ mod outputs;
 mod portal;
 mod shared_pool;
 mod va_buffers;
+mod x11;
 
 use anyhow::{Context, Result};
 use gstreamer as gst;
@@ -55,9 +56,7 @@ impl Screen {
     /// Pipeline source with frames in system memory.
     pub fn source(&self, fps: u32) -> String {
         match self {
-            Self::X11 => format!(
-                "ximagesrc use-damage=false show-pointer=true ! video/x-raw,framerate={fps}/1"
-            ),
+            Self::X11 => x11_source(x11::frame_rate(fps)),
             Self::Wayland(cast) => cast.source(fps, false),
         }
     }
@@ -71,6 +70,12 @@ impl Screen {
     pub fn closed(&self) -> bool {
         matches!(self, Self::Wayland(cast) if cast.closed())
     }
+}
+
+fn x11_source(rate: gst::Fraction) -> String {
+    // Written out: as text, 30/1 is 30, which is no frame rate for GStreamer
+    let (n, d) = (rate.numer(), rate.denom());
+    format!("ximagesrc use-damage=false show-pointer=true ! video/x-raw,framerate={n}/{d}")
 }
 
 /// Ways for raw frames through graphics memory, best first, each with what it
@@ -165,6 +170,16 @@ fn offer_shared_pool(pad: &gst::Pad) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whole numbers, too.
+    #[test]
+    fn x11_source_with_any_rate() {
+        crate::media::init().unwrap();
+        for (n, d) in [(30, 1), (29975, 1000)] {
+            let source = x11_source(gst::Fraction::new(n, d));
+            gst::parse::launch(&format!("{source} ! fakesink")).unwrap();
+        }
+    }
 
     #[test]
     fn lasting_memory_replaces_shares_of_it() {
