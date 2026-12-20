@@ -10,6 +10,7 @@
 
 mod audio;
 mod fill;
+mod pace;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
 mod platform;
@@ -37,6 +38,7 @@ use gstreamer_video as gst_video;
 pub fn init() -> Result<()> {
     gst::init().context("cannot initialise GStreamer")?;
     recycle::install();
+    pace::register().context("cannot set up GStreamer")?;
     Ok(())
 }
 
@@ -60,7 +62,7 @@ pub fn missing(element: &str) -> bool {
     missing
 }
 
-/// Name of the `imagefreeze` element that repeats raw frames.
+/// Name of the element that repeats raw frames (see [`pace`]).
 const REPEAT: &str = "repeat";
 
 /// Answer allocation queries at `pad` with `offer`, which returns `None` if it
@@ -81,9 +83,8 @@ fn answer_allocation(
     });
 }
 
-/// Let the element before `pad` reuse its output frames. `imagefreeze` offers
-/// no buffer pool; with GStreamer 1.28 and a VA encoder each frame (3 MB for
-/// 1080p) was allocated anew.
+/// Let the element before `pad` reuse its output frames. Without a buffer pool,
+/// GStreamer 1.28 with a VA encoder allocated each frame (3 MB for 1080p) anew.
 fn offer_buffer_pool(pad: &gst::Pad) {
     answer_allocation(pad, |q| {
         let video = gst_video::VideoInfo::from_caps(q.get().0?).ok()?;

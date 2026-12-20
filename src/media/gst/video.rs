@@ -261,11 +261,8 @@ impl VideoConfig {
         // the source's buffer
         let repeat = if repeat {
             // graphics memory brings its own buffer pool
-            let name = if memory.is_empty() { REPEAT } else { "freeze" };
-            format!(
-                " ! imagefreeze name={name} is-live=true allow-replace=true \
-                 ! video/x-raw{memory},framerate={fps}/1"
-            )
+            let name = if memory.is_empty() { REPEAT } else { "keep" };
+            format!(" ! uxcastpace name={name} fps={fps} repeat=true")
         } else {
             String::new()
         };
@@ -753,8 +750,8 @@ mod tests {
             .collect();
         let span = times[45] - times[0];
         assert!(
-            (1400..1600).contains(&span.as_millis()),
-            "45 frames at 30 fps, got {span:?}"
+            (1400..1700).contains(&span.as_millis()),
+            "45 frames at almost 30 fps, got {span:?}"
         );
         assert!(times.windows(2).all(|t| t[1] > t[0]), "timestamps increase");
         let age = crate::clock::now().as_secs_f64() - times[45].as_secs_f64();

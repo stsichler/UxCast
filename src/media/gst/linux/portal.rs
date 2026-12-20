@@ -16,9 +16,12 @@ use ashpd::desktop::{PersistMode, Session};
 use ashpd::zbus::block_on;
 use futures_util::StreamExt;
 
+use super::outputs;
+use crate::media::gst::pace;
+
 /// Screen-sized buffers to ask the compositor for. By default it allocates
 /// 16 (over 400 MB on a high-resolution laptop screen).
-const BUFFERS: u32 = 4;
+const BUFFERS: u32 = 5;
 
 type CastSession = Session<'static, Screencast<'static>>;
 
@@ -47,19 +50,21 @@ impl ScreenCast {
     /// Pipeline source reading this cast at up to `fps` frames per second.
     /// The compositor sends frames only when the screen changes; the caller
     /// has to repeat the last one. (Not with `keepalive-time`: pipewiresrc
-    /// 1.6 can then deadlock when two threads release buffers.) `videorate`
-    /// drops extra frames (without holding frames back, unlike its default
-    /// mode). PipeWire reports a bogus pixel aspect ratio (1/2147483647),
-    /// which would distort scaling, and a variable frame rate, which made
-    /// encoders write odd timing (e.g. 240 fps) that UxPlay could not play.
+    /// 1.6 can then deadlock when two threads release buffers.) `uxcastpace`
+    /// picks frames in step with the screen and sets their format: PipeWire
+    /// reports a bogus pixel aspect ratio (1/2147483647), which would distort
+    /// scaling, and a variable frame rate, which made encoders write odd
+    /// timing (e.g. 240 fps) that UxPlay could not play.
     ///
     /// `gpu`: frames stay in graphics memory (DMA-BUF).
     pub fn source(&self, fps: u32, gpu: bool) -> String {
+        // Which screen it is stays unknown, so all have to fit
+        let rates = outputs::refresh_rates().unwrap_or_default();
+        let limit = !rates.is_empty() && rates.iter().all(|&hz| pace::fits(hz, fps));
         let memory = if gpu { "(memory:DMABuf)" } else { "" };
         format!(
             "pipewiresrc fd={} path={} do-timestamp=true max-buffers={BUFFERS} \
-             ! video/x-raw{memory} ! videorate drop-only=true max-rate={fps} \
-             ! capssetter caps=video/x-raw,pixel-aspect-ratio=1/1,framerate={fps}/1",
+             ! video/x-raw{memory} ! uxcastpace fps={fps} limit={limit}",
             self.fd.as_raw_fd(),
             self.node,
         )

@@ -2,6 +2,7 @@
 //! ways through graphics memory for VA-API encoders.
 
 mod memdup;
+mod outputs;
 mod portal;
 mod shared_pool;
 mod va_buffers;
