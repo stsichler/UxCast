@@ -61,6 +61,7 @@ second, and leave `-h265` off.
 ## Requirements
 
 - GStreamer 1.22 or newer with the base, good, bad and ugly plugins.
+- On Linux: Avahi (`avahi-daemon`) to find receivers; `HOST:PORT` works without.
 - On Wayland: PipeWire with its GStreamer plugin, and `xdg-desktop-portal` with
   a backend for your desktop that supports ScreenCast.
 - Optional: a GPU that encodes video with NVENC or VA-API. Without one the CPU
@@ -70,7 +71,7 @@ second, and leave `-h265` off.
 On Debian and Ubuntu:
 
 ```sh
-sudo apt install gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-pipewire
+sudo apt install gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-pipewire avahi-daemon
 ```
 
 On Windows 11 (64 bit):

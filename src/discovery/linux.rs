@@ -1,86 +1,163 @@
-//! Browsing with our own mDNS client.
+//! Browsing with the system's mDNS service, Avahi, via D-Bus.
 
+use std::collections::HashMap;
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
-use mdns_sd::{ServiceDaemon, ServiceEvent};
+use anyhow::{Context, Result, bail};
+use zbus::MatchRule;
+use zbus::blocking::{Connection, MessageIterator};
+use zbus::message::Type;
 
 use super::{AIRPLAY_SERVICE, RAOP_SERVICE, Service};
 
-pub fn browse(timeout: Duration) -> Result<Vec<Service>> {
-    let daemon = ServiceDaemon::new().context("cannot start mDNS daemon")?;
-    let rx_airplay = daemon
-        .browse(AIRPLAY_SERVICE)
-        .context("mDNS browse failed")?;
-    let rx_raop = daemon.browse(RAOP_SERVICE).context("mDNS browse failed")?;
+const AVAHI: &str = "org.freedesktop.Avahi";
+const SERVER: &str = "org.freedesktop.Avahi.Server";
 
+/// Any network interface or IP version.
+const ANY: i32 = -1;
+const IPV4: i32 = 0;
+const IPV6: i32 = 1;
+
+/// Signal `ItemNew`: network interface, IP version, name, type, domain, flags.
+type Item = (i32, i32, String, String, String, u32);
+
+/// Signal `Found`: network interface, IP version, name, type, domain, host,
+/// IP version of the address, address, port, TXT record, flags.
+#[rustfmt::skip]
+type Resolved = (i32, i32, String, String, String, String, i32, String, u16, Vec<Vec<u8>>, u32);
+
+pub fn browse(timeout: Duration) -> Result<Vec<Service>> {
     let deadline = Instant::now() + timeout;
-    let mut found = Vec::new();
-    // Both channels are drained in turns; short waits keep both responsive.
-    while Instant::now() < deadline {
-        for (kind, rx) in [(AIRPLAY_SERVICE, &rx_airplay), (RAOP_SERVICE, &rx_raop)] {
-            let wait = deadline
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(50));
-            if let Ok(ServiceEvent::ServiceResolved(s)) = rx.recv_timeout(wait) {
-                found.push(Service {
-                    kind,
-                    instance: instance_name(&s.fullname, kind),
-                    host: s.host.clone(),
-                    port: s.port,
-                    addresses: s.addresses.iter().map(|a| a.to_ip_addr()).collect(),
-                    txt: s.txt_properties.clone().into_property_map_str(),
-                });
+    let bus = Connection::system().context("no D-Bus system bus, which leads to Avahi")?;
+    let found = search(&bus, deadline);
+    // Ends our queries, and the thread that reads the signals
+    let _ = bus.close();
+    found
+}
+
+fn search(bus: &Connection, deadline: Instant) -> Result<Vec<Service>> {
+    // Listen first: Avahi reports at once what it knows already
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(AVAHI)?;
+    let mut signals = MessageIterator::for_match_rule(rule.build(), bus, None)?;
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        while let Some(Ok(signal)) = signals.next() {
+            if tx.send(signal).is_err() {
+                break;
             }
         }
+    });
+
+    let mut server = None;
+    for kind in [AIRPLAY_SERVICE, RAOP_SERVICE] {
+        let query = (ANY, ANY, service_type(kind), "local", 0u32);
+        let reply = bus
+            .call_method(Some(AVAHI), "/", Some(SERVER), "ServiceBrowserNew", &query)
+            .context(
+                "cannot search for receivers: Avahi does not answer (is avahi-daemon running?); \
+                 HOST:PORT works without it",
+            )?;
+        server = reply.header().sender().map(|s| s.to_owned());
     }
-    let _ = daemon.shutdown();
+
+    let mut found = Vec::new();
+    while let Ok(signal) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        let header = signal.header();
+        // Others on the bus can send us signals, too
+        if header.sender() != server.as_ref() {
+            continue;
+        }
+        let interface = header.interface().map_or("", |i| i.as_str());
+        let member = header.member().map_or("", |m| m.as_str());
+        match (interface.rsplit('.').next(), member) {
+            (Some("ServiceBrowser"), "ItemNew") => {
+                let (net, version, name, kind, domain, _): Item = signal.body().deserialize()?;
+                // Each resolver reports only one address
+                for address in [IPV4, IPV6] {
+                    let query = (net, version, &name, &kind, &domain, address, 0u32);
+                    bus.call_method(Some(AVAHI), "/", Some(SERVER), "ServiceResolverNew", &query)
+                        .context("cannot ask Avahi for a receiver")?;
+                }
+            }
+            (Some("ServiceBrowser"), "Failure") => {
+                let error: String = signal.body().deserialize()?;
+                bail!("cannot search for receivers: Avahi reports {error}");
+            }
+            // (`Failure` of a resolver: no such address, or gone)
+            (Some("ServiceResolver"), "Found") => {
+                found.extend(service(signal.body().deserialize()?));
+            }
+            _ => {}
+        }
+    }
     Ok(found)
 }
 
-/// Instance part of a full service name (`Name._airplay._tcp.local.` → `Name`).
-fn instance_name(fullname: &str, service: &str) -> String {
-    let inst = fullname
-        .strip_suffix(service)
-        .map(|s| s.trim_end_matches('.'))
-        .unwrap_or(fullname);
-    // undo DNS-SD escaping (`\.`, `\\`, `\064`)
-    let mut out = Vec::new();
-    let b = inst.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(u8::is_ascii_digit) {
-            let n: u32 = inst[i + 1..i + 4].parse().unwrap_or(0);
-            out.push(n.min(255) as u8);
-            i += 4;
-        } else if b[i] == b'\\' && i + 1 < b.len() {
-            out.push(b[i + 1]);
-            i += 2;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
+/// Avahi's name for a service: `_airplay._tcp.local.` → `_airplay._tcp`.
+fn service_type(kind: &str) -> &str {
+    kind.trim_end_matches(".local.")
+}
+
+fn service(resolved: Resolved) -> Option<Service> {
+    let (_, _, instance, kind, _, host, _, address, port, txt, _) = resolved;
+    let kind = [AIRPLAY_SERVICE, RAOP_SERVICE]
+        .into_iter()
+        .find(|k| service_type(k) == kind)?;
+    let mut entries = HashMap::new();
+    for entry in txt {
+        let entry = String::from_utf8_lossy(&entry);
+        let (key, value) = entry.split_once('=').unwrap_or((&entry, ""));
+        // If a key comes twice, the first one counts (RFC 6763)
+        entries
+            .entry(key.to_owned())
+            .or_insert_with(|| value.to_owned());
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Some(Service {
+        kind,
+        instance,
+        host: host + ".",
+        port,
+        addresses: vec![address.parse().ok()?],
+        txt: entries,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::IpAddr;
+
     use super::*;
 
+    fn resolved(kind: &str, address: &str) -> Resolved {
+        let txt = ["deviceid=0a:1b:2c:3d:4e:5f", "pw", "a=b=c", "a=2"];
+        (
+            2,
+            IPV4,
+            "My TV".into(),
+            kind.into(),
+            "local".into(),
+            "host.local".into(),
+            IPV4,
+            address.into(),
+            7000,
+            txt.map(|e| e.as_bytes().to_vec()).into(),
+            0,
+        )
+    }
+
     #[test]
-    fn instance_name_unescapes() {
-        assert_eq!(
-            instance_name("0A1B2C3D4E5F\\064TV._raop._tcp.local.", RAOP_SERVICE),
-            "0A1B2C3D4E5F@TV"
-        );
-        assert_eq!(
-            instance_name("A\\.B._airplay._tcp.local.", AIRPLAY_SERVICE),
-            "A.B"
-        );
-        assert_eq!(
-            instance_name("TV._airplay._tcp.local.", AIRPLAY_SERVICE),
-            "TV"
-        );
+    fn service_from_avahi() {
+        let s = service(resolved("_airplay._tcp", "192.0.2.40")).unwrap();
+        assert_eq!((s.kind, s.port), (AIRPLAY_SERVICE, 7000));
+        assert_eq!((&*s.instance, &*s.host), ("My TV", "host.local."));
+        assert_eq!(s.addresses, ["192.0.2.40".parse::<IpAddr>().unwrap()]);
+        assert_eq!(s.txt["deviceid"], "0a:1b:2c:3d:4e:5f");
+        assert_eq!((&*s.txt["pw"], &*s.txt["a"]), ("", "b=c"));
+
+        let s = service(resolved("_raop._tcp", "2001:db8::1")).unwrap();
+        assert_eq!(s.kind, RAOP_SERVICE);
+        assert!(service(resolved("_ipp._tcp", "192.0.2.40")).is_none());
+        assert!(service(resolved("_raop._tcp", "none")).is_none());
     }
 }
