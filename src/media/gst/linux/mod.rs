@@ -72,9 +72,9 @@ impl Screen {
         matches!(self, Self::Wayland(_))
     }
 
-    /// Whether the desktop has ended the capture.
-    pub fn closed(&self) -> bool {
-        matches!(self, Self::Wayland(cast) if cast.closed())
+    /// Whether the desktop has ended the capture; waits for that up to `wait`.
+    pub fn closed(&self, wait: std::time::Duration) -> bool {
+        matches!(self, Self::Wayland(cast) if cast.closed(wait))
     }
 }
 

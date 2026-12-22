@@ -57,7 +57,7 @@ fn capture_video(cfg: &VideoConfig, run_time: Duration, dump: Option<&Path>) -> 
     let mut ages = Vec::with_capacity(expected.min(1 << 20) + 64);
     let (mut last_key, mut key_min, mut key_max) = (None::<u64>, u64::MAX, 0);
     while Instant::now() < deadline {
-        if stream.closed() {
+        if stream.closed(Duration::ZERO) {
             println!("screen sharing was stopped on the desktop");
             break;
         }

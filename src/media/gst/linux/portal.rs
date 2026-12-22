@@ -7,8 +7,8 @@
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
@@ -25,11 +25,14 @@ const BUFFERS: u32 = 5;
 
 type CastSession = Session<'static, Screencast<'static>>;
 
+/// Set when the desktop has closed the session.
+type Closed = (Mutex<bool>, Condvar);
+
 /// A running screen cast; ends when dropped.
 pub struct ScreenCast {
     fd: OwnedFd,
     node: u32,
-    closed: Arc<AtomicBool>,
+    closed: Arc<Closed>,
     _session: Arc<CastSession>,
     _proxy: Screencast<'static>,
 }
@@ -42,9 +45,15 @@ impl ScreenCast {
     }
 
     /// Whether the desktop has ended the cast, e.g. because the user stopped
-    /// it in the panel. No new frames arrive then, and no error either.
-    pub fn closed(&self) -> bool {
-        self.closed.load(Ordering::Relaxed)
+    /// it in the panel; waits for that up to `wait`. Often no new frames
+    /// arrive then, and no error either; or the stream fails just before.
+    pub fn closed(&self, wait: Duration) -> bool {
+        let (flag, changed) = &*self.closed;
+        let flag = flag.lock().unwrap_or_else(PoisonError::into_inner);
+        let (flag, _) = changed
+            .wait_timeout_while(flag, wait, |closed| !*closed)
+            .unwrap_or_else(PoisonError::into_inner);
+        *flag
     }
 
     /// Pipeline source reading this cast at up to `fps` frames per second.
@@ -74,8 +83,8 @@ impl ScreenCast {
 }
 
 /// Set the returned flag when the desktop closes the session.
-fn watch(session: Arc<CastSession>) -> Arc<AtomicBool> {
-    let closed = Arc::new(AtomicBool::new(false));
+fn watch(session: Arc<CastSession>) -> Arc<Closed> {
+    let closed = Arc::new(Closed::default());
     let flag = closed.clone();
     std::thread::spawn(move || {
         let wait = async {
@@ -85,7 +94,10 @@ fn watch(session: Arc<CastSession>) -> Arc<AtomicBool> {
             anyhow::Ok(())
         };
         match block_on(wait) {
-            Ok(()) => flag.store(true, Ordering::Relaxed),
+            Ok(()) => {
+                *flag.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+                flag.1.notify_all();
+            }
             Err(e) => eprintln!("warning: cannot notice the end of screen sharing: {e:#}"),
         }
     });

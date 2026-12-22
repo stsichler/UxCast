@@ -300,9 +300,9 @@ pub struct Attempt {
 pub struct Capture(Option<Screen>);
 
 impl Capture {
-    /// Whether the desktop has ended the capture.
-    pub fn closed(&self) -> bool {
-        self.0.as_ref().is_some_and(Screen::closed)
+    /// Whether the desktop has ended the capture; waits for that up to `wait`.
+    pub fn closed(&self, wait: Duration) -> bool {
+        self.0.as_ref().is_some_and(|s| s.closed(wait))
     }
 }
 

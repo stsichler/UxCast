@@ -18,6 +18,10 @@ pub(super) const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// keyframes, so that they do not grow while streaming.
 pub const FRAME_BUFFER: usize = 1 << 20;
 
+/// How long to wait for the desktop to say that it ended the capture, after
+/// the stream failed: it stops the stream first.
+const CLOSING: Duration = Duration::from_millis(500);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum VideoSource {
     #[cfg_attr(
@@ -201,9 +205,10 @@ impl VideoStream {
     }
 
     /// Whether the desktop has ended the capture; the last picture would be
-    /// repeated forever.
-    pub fn closed(&self) -> bool {
-        self.capture.as_ref().is_some_and(Capture::closed)
+    /// repeated forever. Waits for that up to `wait`: the stream may fail
+    /// just before the desktop says so.
+    pub fn closed(&self, wait: Duration) -> bool {
+        self.capture.as_ref().is_some_and(|c| c.closed(wait))
     }
 
     /// The codec in use.
@@ -222,8 +227,12 @@ impl VideoStream {
         if std::mem::take(&mut self.pending) {
             return Ok(Some(&self.frame));
         }
-        let Some(unit) = self.source.next(timeout)? else {
-            return Ok(None);
+        let unit = match self.source.next(timeout) {
+            Ok(Some(unit)) => unit,
+            Ok(None) => return Ok(None),
+            // Then `closed` tells
+            Err(_) if self.closed(CLOSING) => return Ok(None),
+            Err(e) => return Err(e),
         };
         clean_au(
             self.codec,

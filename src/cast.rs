@@ -226,7 +226,7 @@ fn stream(
                 let _stop = StopAtEnd;
                 let (mut frames, mut codec_data) = (0, Vec::new());
                 while !STOP.load(Ordering::Relaxed) {
-                    if stream.closed() {
+                    if stream.closed(Duration::ZERO) {
                         println!("screen sharing was stopped on the desktop");
                         break;
                     }

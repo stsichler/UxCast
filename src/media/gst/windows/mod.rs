@@ -53,7 +53,7 @@ impl Screen {
     }
 
     /// Whether the desktop has ended the capture.
-    pub fn closed(&self) -> bool {
+    pub fn closed(&self, _wait: std::time::Duration) -> bool {
         false
     }
 }
