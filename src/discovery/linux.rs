@@ -6,10 +6,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use zbus::MatchRule;
-use zbus::blocking::{Connection, MessageIterator};
+use zbus::blocking::MessageIterator;
+use zbus::blocking::connection::{Builder, Connection};
 use zbus::message::Type;
 
 use super::{AIRPLAY_SERVICE, RAOP_SERVICE, Service};
+
+/// Limit for each answer. Long: the system may have to start Avahi first.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 const AVAHI: &str = "org.freedesktop.Avahi";
 const SERVER: &str = "org.freedesktop.Avahi.Server";
@@ -30,7 +34,9 @@ type Resolved = (i32, i32, String, String, String, String, i32, String, u16, Vec
 /// Report services to `found` until it returns true, at most for `timeout`.
 pub fn browse(timeout: Duration, found: impl FnMut(Service) -> bool) -> Result<()> {
     let deadline = Instant::now() + timeout;
-    let bus = Connection::system().context("no D-Bus system bus, which leads to Avahi")?;
+    let bus = Builder::system()
+        .and_then(|b| b.method_timeout(ANSWER_TIMEOUT).build())
+        .context("no D-Bus system bus, which leads to Avahi")?;
     let result = search(&bus, deadline, found);
     // Ends our queries, and the thread that reads the signals
     let _ = bus.close();

@@ -12,8 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use zbus::blocking::proxy::SignalIterator;
-use zbus::blocking::{Connection, Proxy};
+use zbus::blocking::connection::{Builder, Connection};
+use zbus::blocking::proxy::{Proxy, SignalIterator};
 use zbus::zvariant::{self, DynamicType, ObjectPath, OwnedValue, Structure, Value};
 
 use super::outputs;
@@ -22,6 +22,10 @@ use crate::media::gst::pace;
 /// Screen-sized buffers to ask the compositor for. By default it allocates
 /// 16 (over 400 MB on a high-resolution laptop screen).
 const BUFFERS: u32 = 5;
+
+/// Limit for answers that do not wait for the user. Long: the desktop may
+/// have to start the portal first.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -114,7 +118,9 @@ struct Portal {
 
 impl Portal {
     fn connect() -> Result<Self> {
-        let connection = Connection::session().context("no D-Bus session bus")?;
+        let connection = Builder::session()
+            .and_then(|b| b.method_timeout(ANSWER_TIMEOUT).build())
+            .context("no D-Bus session bus")?;
         let name = connection.unique_name().context("no name on the bus")?;
         let sender = name.trim_start_matches(':').replace('.', "_");
         let screencast = proxy(&connection, DESKTOP_PATH.try_into()?, "ScreenCast")?;

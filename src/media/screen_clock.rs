@@ -28,6 +28,9 @@ pub fn refresh_period() -> Option<Duration> {
     (result >= 0 && nanos > 0).then(|| Duration::from_nanos(nanos))
 }
 
+/// How long after its time to give up on a timer.
+const OVERDUE: Duration = Duration::from_secs(1);
+
 /// A kernel object that wakes up a waiting thread at a given time, precise
 /// unlike other timers.
 pub struct Timer(OwnedHandle);
@@ -55,7 +58,8 @@ impl Timer {
         // SAFETY: valid handle and pointer, no callback
         unsafe {
             if SetWaitableTimer(handle, &due, 0, None, std::ptr::null(), 0) != 0 {
-                WaitForSingleObject(handle, INFINITE);
+                let limit = (time + OVERDUE).as_millis().min(u128::from(INFINITE - 1));
+                WaitForSingleObject(handle, limit as u32);
             }
         }
     }
@@ -105,6 +109,7 @@ impl ScreenClock {
     }
 
     /// Wait until `due` (see [`crate::clock::now`]).
+    #[cfg(not(feature = "gstreamer"))]
     pub fn wait_until(&mut self, due: Duration) {
         self.wait(|| {
             due.checked_sub(crate::clock::now())

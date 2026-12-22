@@ -21,6 +21,9 @@ use gstreamer::glib;
 use gstreamer::prelude::*;
 use gstreamer::subclass::prelude::*;
 
+/// How often to look for something to do even if nobody says so (ns).
+const IDLE: i64 = 1_000_000_000;
+
 /// Make the element known to GStreamer.
 pub fn register() -> Result<(), glib::BoolError> {
     gst::Element::register(None, "uxcastpace", gst::Rank::NONE, Pace::static_type())
@@ -270,11 +273,7 @@ mod imp {
             let mut s = lock(&self.state);
             while !s.stop {
                 let left = match (s.wake, self.now()) {
-                    (None, _) => {
-                        let woken = self.changed.wait(s);
-                        s = woken.unwrap_or_else(PoisonError::into_inner);
-                        continue;
-                    }
+                    (None, _) => IDLE,
                     (Some(wake), Some(now)) => wake - now,
                     (Some(_), None) => s.interval,
                 };
