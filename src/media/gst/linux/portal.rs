@@ -5,16 +5,16 @@
 //! in `$XDG_STATE_HOME/uxcast/screencast-token`, so later runs need no dialog
 //! (if the desktop supports that).
 
+use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
-use ashpd::desktop::{PersistMode, Session};
-use ashpd::zbus::block_on;
-use futures_util::StreamExt;
+use anyhow::{Context, Result, bail};
+use zbus::blocking::proxy::SignalIterator;
+use zbus::blocking::{Connection, Proxy};
+use zbus::zvariant::{self, DynamicType, ObjectPath, OwnedValue, Structure, Value};
 
 use super::outputs;
 use crate::media::gst::pace;
@@ -23,25 +23,34 @@ use crate::media::gst::pace;
 /// 16 (over 400 MB on a high-resolution laptop screen).
 const BUFFERS: u32 = 5;
 
-type CastSession = Session<'static, Screencast<'static>>;
+const DESKTOP: &str = "org.freedesktop.portal.Desktop";
+const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
+
+/// Values of the ScreenCast interface.
+const MONITOR: u32 = 1;
+const CURSOR_HIDDEN: u32 = 1;
+const CURSOR_EMBEDDED: u32 = 2;
+const UNTIL_REVOKED: u32 = 2;
+
+type Options<'a> = HashMap<&'a str, Value<'a>>;
+type Results = HashMap<String, OwnedValue>;
 
 /// Set when the desktop has closed the session.
 type Closed = (Mutex<bool>, Condvar);
 
-/// A running screen cast; ends when dropped.
+/// A running screen cast; ends with the connection to the desktop.
 pub struct ScreenCast {
     fd: OwnedFd,
     node: u32,
     closed: Arc<Closed>,
-    _session: Arc<CastSession>,
-    _proxy: Screencast<'static>,
+    _connection: Connection,
 }
 
 impl ScreenCast {
     /// Ask the portal for a screen (shows the desktop's selection dialog
     /// unless a stored token is still valid).
     pub fn open() -> Result<Self> {
-        block_on(open()).context("screen sharing via the desktop portal failed")
+        open().context("screen sharing via the desktop portal failed")
     }
 
     /// Whether the desktop has ended the cast, e.g. because the user stopped
@@ -83,73 +92,146 @@ impl ScreenCast {
 }
 
 /// Set the returned flag when the desktop closes the session.
-fn watch(session: Arc<CastSession>) -> Arc<Closed> {
+fn watch(mut signal: SignalIterator<'static>) -> Arc<Closed> {
     let closed = Arc::new(Closed::default());
     let flag = closed.clone();
     std::thread::spawn(move || {
-        let wait = async {
-            let mut signal = std::pin::pin!(session.receive_closed().await?);
-            // `None`: the connection to the desktop is gone
-            signal.next().await;
-            anyhow::Ok(())
-        };
-        match block_on(wait) {
-            Ok(()) => {
-                *flag.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
-                flag.1.notify_all();
-            }
-            Err(e) => eprintln!("warning: cannot notice the end of screen sharing: {e:#}"),
-        }
+        // `None`: the connection to the desktop is gone
+        signal.next();
+        *flag.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        flag.1.notify_all();
     });
     closed
 }
 
-async fn open() -> Result<ScreenCast> {
-    let proxy = Screencast::new()
-        .await
-        .context("no ScreenCast portal (is xdg-desktop-portal running?)")?;
-    let session = Arc::new(proxy.create_session().await?);
-    let closed = watch(session.clone());
-    let cursor = if proxy
-        .available_cursor_modes()
-        .await?
-        .contains(CursorMode::Embedded)
-    {
-        CursorMode::Embedded
-    } else {
-        CursorMode::Hidden
-    };
-    let token = std::fs::read_to_string(token_path()).ok();
-    proxy
-        .select_sources(
-            &session,
-            cursor,
-            SourceType::Monitor.into(),
-            false,
-            token.as_deref().map(str::trim),
-            PersistMode::ExplicitlyRevoked,
-        )
-        .await?
-        .response()
-        .context("screen selection")?;
-    let streams = proxy
-        .start(&session, None)
-        .await?
-        .response()
-        .context("screen sharing was cancelled or refused")?;
-    if let Some(t) = streams.restore_token() {
-        save_token(t);
+/// The ScreenCast portal.
+struct Portal {
+    connection: Connection,
+    screencast: Proxy<'static>,
+    /// Our name on the bus as part of object paths.
+    sender: String,
+}
+
+impl Portal {
+    fn connect() -> Result<Self> {
+        let connection = Connection::session().context("no D-Bus session bus")?;
+        let name = connection.unique_name().context("no name on the bus")?;
+        let sender = name.trim_start_matches(':').replace('.', "_");
+        let screencast = proxy(&connection, DESKTOP_PATH.try_into()?, "ScreenCast")?;
+        Ok(Self {
+            connection,
+            screencast,
+            sender,
+        })
     }
-    let stream = streams.streams().first().context("no screen selected")?;
-    let node = stream.pipe_wire_node_id();
-    let fd = proxy.open_pipe_wire_remote(&session).await?;
+
+    /// Call a method that answers with a signal, maybe after a dialog.
+    /// `token` names the request; `body` must have it as `handle_token`.
+    fn request<B>(&self, method: &str, token: &str, body: &B) -> Result<Results>
+    where
+        B: serde::Serialize + DynamicType,
+    {
+        let path = format!("{DESKTOP_PATH}/request/{}/{token}", self.sender);
+        // Listen first: the answer may come before the method returns
+        let request = proxy(&self.connection, path.try_into()?, "Request")?;
+        let mut responses = request.receive_signal("Response")?;
+        self.screencast.call_method(method, body)?;
+        let response = responses.next().context("no answer from the desktop")?;
+        let (code, results): (u32, Results) = response.body().deserialize()?;
+        match code {
+            0 => Ok(results),
+            1 => bail!("cancelled"),
+            _ => bail!("refused by the desktop"),
+        }
+    }
+}
+
+/// Interface `org.freedesktop.portal.{interface}` of the desktop's object `path`.
+fn proxy(
+    connection: &Connection,
+    path: ObjectPath<'static>,
+    interface: &str,
+) -> zbus::Result<Proxy<'static>> {
+    let interface = format!("org.freedesktop.portal.{interface}");
+    Proxy::new_owned(connection.clone(), DESKTOP, path, interface)
+}
+
+fn open() -> Result<ScreenCast> {
+    let portal = Portal::connect()?;
+    let screencast = &portal.screencast;
+    let cursors: u32 = screencast
+        .get_property("AvailableCursorModes")
+        .context("no ScreenCast portal (is xdg-desktop-portal running?)")?;
+
+    let options = Options::from([
+        ("handle_token", "uxcast_create".into()),
+        ("session_handle_token", "uxcast".into()),
+    ]);
+    let created = portal.request("CreateSession", "uxcast_create", &(options,))?;
+    let session = session_path(&created).context("no session from the desktop")?;
+    let closed = proxy(&portal.connection, session.clone(), "Session")?;
+    let closed = watch(closed.receive_signal("Closed")?);
+
+    let cursor = if cursors & CURSOR_EMBEDDED != 0 {
+        CURSOR_EMBEDDED
+    } else {
+        CURSOR_HIDDEN
+    };
+    let mut options = Options::from([
+        ("handle_token", "uxcast_select".into()),
+        ("types", MONITOR.into()),
+        ("multiple", false.into()),
+        ("cursor_mode", cursor.into()),
+        ("persist_mode", UNTIL_REVOKED.into()),
+    ]);
+    let token = std::fs::read_to_string(token_path()).ok();
+    if let Some(token) = &token {
+        options.insert("restore_token", token.trim().into());
+    }
+    portal
+        .request("SelectSources", "uxcast_select", &(&session, options))
+        .context("screen selection")?;
+
+    let options = Options::from([("handle_token", "uxcast_start".into())]);
+    let started = portal
+        .request("Start", "uxcast_start", &(&session, "", options))
+        .context("screen sharing was cancelled or refused")?;
+    if let Some(Value::Str(token)) = started.get("restore_token").map(|t| &**t) {
+        save_token(token);
+    }
+    let node = first_node(&started).context("no screen selected")?;
+    let fd: zvariant::OwnedFd =
+        screencast.call("OpenPipeWireRemote", &(&session, Options::new()))?;
     Ok(ScreenCast {
-        fd,
+        fd: fd.into(),
         node,
         closed,
-        _session: session,
-        _proxy: proxy,
+        _connection: portal.connection,
     })
+}
+
+/// The new session: a string, though the documentation promises a path.
+fn session_path(created: &Results) -> Option<ObjectPath<'static>> {
+    match &**created.get("session_handle")? {
+        Value::Str(path) => ObjectPath::try_from(path.to_string()).ok(),
+        Value::ObjectPath(path) => Some(path.to_owned()),
+        _ => None,
+    }
+}
+
+/// PipeWire node of the first stream; `streams` has the type `a(ua{sv})`.
+fn first_node(started: &Results) -> Option<u32> {
+    let Value::Array(streams) = &**started.get("streams")? else {
+        return None;
+    };
+    let stream: &Structure = match streams.first()? {
+        Value::Structure(stream) => stream,
+        _ => return None,
+    };
+    match stream.fields().first()? {
+        Value::U32(node) => Some(*node),
+        _ => None,
+    }
 }
 
 fn token_path() -> PathBuf {
@@ -168,5 +250,35 @@ fn save_token(token: &str) {
         .and_then(|()| std::fs::write(&path, token));
     if let Err(e) = saved {
         eprintln!("warning: cannot save {}: {e}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn results(key: &str, value: Value) -> Results {
+        Results::from([(key.to_owned(), value.try_into().unwrap())])
+    }
+
+    #[test]
+    fn session_as_string_or_path() {
+        let path = ObjectPath::from_static_str_unchecked("/session/1_2/uxcast");
+        let found = |v| session_path(&results("session_handle", v));
+        assert_eq!(found(path.as_str().into()), Some(path.clone()));
+        assert_eq!(found(path.clone().into()), Some(path.clone()));
+        assert_eq!(found("no path".into()), None);
+        assert_eq!(found(7u32.into()), None);
+        assert_eq!(session_path(&Results::new()), None);
+    }
+
+    #[test]
+    fn node_of_the_first_stream() {
+        let stream = |node: u32| (node, Options::from([("size", (640, 480).into())]));
+        let found = |v| first_node(&results("streams", v));
+        assert_eq!(found(vec![stream(42), stream(43)].into()), Some(42));
+        assert_eq!(found(Vec::<(u32, Options)>::new().into()), None);
+        assert_eq!(found("none".into()), None);
+        assert_eq!(first_node(&Results::new()), None);
     }
 }

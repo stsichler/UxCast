@@ -36,14 +36,13 @@ sha2 = "0.11"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.12", default-features = false, features = ["async-std"] }
 futures-util = { version = "0.3", default-features = false }
 gstreamer-allocators = { version = "0.24", features = ["v1_16"] }
 libc = "0.2"
 mdns-sd = "0.23"
 wayland-client = "0.31"
 x11rb = { version = "0.13", features = ["randr"] }
-zbus = { version = "5", default-features = false, features = ["async-io"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
