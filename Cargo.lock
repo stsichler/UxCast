@@ -1623,6 +1623,7 @@ dependencies = [
  "sha2",
  "wayland-client",
  "windows",
+ "windows-core",
  "windows-sys 0.61.2",
  "x11rb",
  "x25519-dalek",

@@ -17,11 +17,11 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::core::Interface;
 
-use super::encoder::{self, Encoder, Found, Mft};
+use super::encoder::{self, Encoder, Found, Mft, Outlet};
 use super::frames::{Pool, Unit};
 use super::scale::Scaler;
 use super::screen::{Device, Screen, TestPattern};
-use super::{Agile, ComThread, from_mf_time, mf_time};
+use super::{Agile, ComThread, from_mf_time, join_within, mf_time};
 use crate::media::FRAME_BUFFER;
 use crate::media::bitstream::Codec;
 use crate::media::screen_clock::ScreenClock;
@@ -39,6 +39,12 @@ const RAW_FRAMES: u32 = 8;
 
 /// Limit for filling all queues at the start.
 const FILL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Limit for opening capture and encoder.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Limit for ending the threads; one that hangs in a driver is left behind.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Frames dropped while [`Video::fill_queues`] fills the queues.
 const DROPPED_FRAMES: u32 = 3;
@@ -123,6 +129,8 @@ pub struct Video {
     capture: Option<JoinHandle<()>>,
     /// The keyframe found by [`Self::fill_queues`].
     first: Option<Unit>,
+    /// Time spent in [`Self::next`] since the last frame.
+    waited: Duration,
 }
 
 impl Video {
@@ -137,7 +145,8 @@ impl Video {
             keyframe: AtomicBool::new(false),
             overruns: Mutex::new(None),
         });
-        let (units_tx, units) = sync_channel(ENCODED_QUEUE as usize);
+        // Room for all buffers, so sending never waits
+        let (units_tx, units) = sync_channel(UNIT_BUFFERS);
         let (ready_tx, ready) = sync_channel(1);
         let (cfg, codec, found) = (cfg.clone(), attempt.codec, Agile(found));
         let s = shared.clone();
@@ -170,11 +179,13 @@ impl Video {
             shared,
             capture: Some(capture),
             first: None,
+            waited: Duration::ZERO,
         };
-        ready
-            .recv()
-            .unwrap_or_else(|_| Err(anyhow!("capture thread ended")))?;
-        Ok(video)
+        match ready.recv_timeout(START_TIMEOUT) {
+            Ok(started) => started.map(|()| video),
+            Err(RecvTimeoutError::Timeout) => bail!("capture or encoder hangs at the start"),
+            Err(RecvTimeoutError::Disconnected) => bail!("capture thread ended"),
+        }
     }
 
     /// Next encoded frame as a byte stream, or `None` after `timeout`.
@@ -186,12 +197,20 @@ impl Video {
         match units.recv_timeout(timeout) {
             Ok(unit) => {
                 self.shared.waiting.fetch_sub(1, Relaxed);
+                self.waited = Duration::ZERO;
                 Ok(Some(unit))
             }
-            Err(RecvTimeoutError::Timeout) => match self.shared.take_error() {
-                Some(e) => Err(e),
-                None => Ok(None),
-            },
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(e) = self.shared.take_error() {
+                    return Err(e);
+                }
+                // Frames come all the time, even if the screen stands still
+                self.waited += timeout;
+                if self.waited > FIRST_FRAME_TIMEOUT {
+                    bail!("no video frame within 5 s (capture or encoder hangs)");
+                }
+                Ok(None)
+            }
             Err(RecvTimeoutError::Disconnected) => Err(self
                 .shared
                 .take_error()
@@ -250,11 +269,11 @@ impl Video {
 impl Drop for Video {
     fn drop(&mut self) {
         self.shared.stop.store(true, Relaxed);
-        // ends a wait for room in the queue
+        // gives the buffers back that a thread may wait for
         self.first = None;
         self.units = None;
         if let Some(t) = self.capture.take() {
-            let _ = t.join();
+            join_within(t, STOP_TIMEOUT);
         }
     }
 }
@@ -300,6 +319,32 @@ struct ViaMemory {
     staging: ID3D11Texture2D,
 }
 
+/// The way of encoded frames from the encoder to the caller.
+struct Output {
+    outlet: Outlet,
+    pool: Pool,
+    units: SyncSender<Unit>,
+}
+
+impl Output {
+    /// Pass on the next encoded frame. Returns whether there was one, or
+    /// `None` when stopped.
+    fn pass_on(&mut self, shared: &Shared) -> Result<Option<bool>> {
+        let pool = &self.pool;
+        let unit = self
+            .outlet
+            .next(|data, t, key| pool.unit(data, from_mf_time(t), key, &shared.stop))?;
+        let Some(unit) = unit else {
+            return Ok(Some(false));
+        };
+        let Some(unit) = unit else {
+            return Ok(None);
+        };
+        shared.waiting.fetch_add(1, Relaxed);
+        Ok(self.units.try_send(unit).is_ok().then_some(true))
+    }
+}
+
 /// Everything of a running capture; lives on the capture thread.
 struct Session {
     device: Device,
@@ -310,9 +355,9 @@ struct Session {
     frames: IMFVideoSampleAllocatorEx,
     memory: Option<ViaMemory>,
     shared: Arc<Shared>,
-    /// Buffers and queue for encoded frames, if this thread passes them on
-    /// (synchronous encoders); else the event thread has them.
-    output: Option<(Pool, SyncSender<Unit>)>,
+    /// Passes on encoded frames, if this thread does so (synchronous
+    /// encoders); else the event thread has it.
+    output: Option<Output>,
     events: Option<JoinHandle<()>>,
     clock: ScreenClock,
 }
@@ -354,7 +399,7 @@ impl Session {
             mft = Mft::start(found, codec, cfg, Some(&manager)).ok();
         }
         let gpu = mft.is_some();
-        let mft = match mft {
+        let mut mft = match mft {
             Some(m) => m,
             None => Mft::start(found, codec, cfg, None)?,
         };
@@ -401,6 +446,11 @@ impl Session {
                 )
                 .context("cannot allocate frames for the encoder")?;
         }
+        let output = Output {
+            outlet: mft.outlet.take().context("no output")?,
+            pool: Pool::new(UNIT_BUFFERS, FRAME_BUFFER),
+            units,
+        };
         let mut session = Self {
             device,
             source,
@@ -409,25 +459,22 @@ impl Session {
             frames,
             memory,
             shared: shared.clone(),
-            output: Some((Pool::new(UNIT_BUFFERS, FRAME_BUFFER), units)),
+            output: Some(output),
             events: None,
             clock: ScreenClock::new().context("Windows too old: no precise timers")?,
         };
         if let Some(events) = session.mft.events.clone() {
-            let (pool, units) = session.output.take().context("no queue")?;
-            let mft = &session.mft;
-            let mft = Agile((mft.transform(), events, mft.output_sample()));
+            let output = session.output.take().context("no output")?;
+            let agile = Agile((output, events));
             let shared = shared.clone();
             let thread = std::thread::Builder::new()
                 .name("uxcast-encoder".into())
                 .spawn(move || {
                     // dropped after the encoder
                     let _com = ComThread::join();
-                    let mft = mft;
-                    let (transform, events, sample) = &mft.0;
-                    let sample = sample.as_ref();
-                    if let Err(e) = handle_events(transform, sample, events, &pool, &shared, &units)
-                    {
+                    let mut agile = agile;
+                    let (output, events) = &mut agile.0;
+                    if let Err(e) = handle_events(events, output, &shared) {
                         shared.fail(e);
                     }
                 })?;
@@ -475,15 +522,8 @@ impl Session {
                 self.shared.wanted.fetch_sub(1, Relaxed);
             }
             self.mft.input(&sample)?;
-            if let Some((pool, units)) = &self.output {
-                while let Some(out) = self.mft.output()? {
-                    let unit = out.read(|data, t, key| pool.unit(data, from_mf_time(t), key))?;
-                    let Some(unit) = unit else { return Ok(()) };
-                    self.shared.waiting.fetch_add(1, Relaxed);
-                    if units.send(unit).is_err() {
-                        return Ok(());
-                    }
-                }
+            if let Some(output) = &mut self.output {
+                while output.pass_on(&self.shared)?.unwrap_or(false) {}
             }
         }
         Ok(())
@@ -539,7 +579,7 @@ impl Drop for Session {
             }
         }
         if let Some(t) = self.events.take() {
-            let _ = t.join();
+            join_within(t, STOP_TIMEOUT / 2);
         }
     }
 }
@@ -595,17 +635,16 @@ unsafe fn copy_nv12(
 }
 
 /// Serve an asynchronous encoder: count the frames it asks for, pass on what
-/// it encoded. `sample`: where it puts them, unless it brings its own.
+/// it encoded.
 fn handle_events(
-    transform: &IMFTransform,
-    sample: Option<&IMFSample>,
     events: &IMFMediaEventGenerator,
-    pool: &Pool,
+    output: &mut Output,
     shared: &Shared,
-    units: &SyncSender<Unit>,
 ) -> Result<()> {
     loop {
-        // SAFETY: plain values; fails once the encoder is shut down
+        // There is no such wait with a time limit. Shutting down the encoder
+        // ends it, and `Video::next` notices if an encoder goes silent.
+        // SAFETY: plain values
         let event = match unsafe { events.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) } {
             Ok(e) => e,
             Err(_) if shared.stop.load(Relaxed) => return Ok(()),
@@ -615,16 +654,119 @@ fn handle_events(
         let kind = MF_EVENT_TYPE(unsafe { event.GetType()? } as i32);
         if kind == METransformNeedInput {
             shared.wanted.fetch_add(1, Relaxed);
-        } else if kind == METransformHaveOutput {
-            let Some(out) = encoder::output(transform, sample, true)? else {
-                continue;
-            };
-            let unit = out.read(|data, t, key| pool.unit(data, from_mf_time(t), key))?;
-            let Some(unit) = unit else { return Ok(()) };
-            shared.waiting.fetch_add(1, Relaxed);
-            if units.send(unit).is_err() {
-                return Ok(());
+        } else if kind == METransformHaveOutput && output.pass_on(shared)?.is_none() {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::MutexGuard;
+
+    use super::*;
+    use crate::media::VideoStream;
+    use crate::media::video::CodecChoice;
+
+    /// One test at a time: graphics cards allow only a few encoding sessions.
+    fn alone() -> MutexGuard<'static, ()> {
+        static ENCODERS: Mutex<()> = Mutex::new(());
+        ENCODERS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn start(encoder: Encoder, codec: Codec) -> Option<VideoStream> {
+        crate::media::init().unwrap();
+        if encoder::find(encoder, codec).unwrap().is_none() {
+            eprintln!("{encoder:?} {codec:?} not available, skipped");
+            return None;
+        }
+        let codec = match codec {
+            Codec::H264 => CodecChoice::H264,
+            Codec::H265 => CodecChoice::H265,
+        };
+        let cfg = VideoConfig {
+            source: VideoSource::Test,
+            codec,
+            encoder,
+            keyframe_interval: 20,
+            ..Default::default()
+        };
+        Some(VideoStream::start(&cfg).unwrap())
+    }
+
+    /// Each keyframe can be decoded on its own, frames come evenly, and our
+    /// code works on preallocated buffers.
+    fn check(encoder: Encoder, codec: Codec) {
+        let _alone = alone();
+        let Some(mut s) = start(encoder, codec) else {
+            return;
+        };
+        let first = s.next(Duration::from_secs(2)).unwrap().unwrap();
+        assert!(first.keyframe && first.codec_data.is_some());
+        let (mut last, mut keyframes) = (first.time, 0);
+        let mut frames = |n| {
+            for _ in 0..n {
+                let f = s.next(Duration::from_secs(2)).unwrap();
+                let f = f.expect("frame within 2 s");
+                assert!(f.time > last, "times increase");
+                last = f.time;
+                keyframes += u32::from(f.keyframe);
+            }
+        };
+        frames(15);
+        assert_eq!(crate::heap_count::heap_operations(|| frames(60)), 0);
+        assert!(keyframes >= 3, "{keyframes} keyframes");
+    }
+
+    #[test]
+    fn nvenc_h264() {
+        check(Encoder::Nvenc, Codec::H264);
+    }
+
+    #[test]
+    fn nvenc_h265() {
+        check(Encoder::Nvenc, Codec::H265);
+    }
+
+    #[test]
+    fn qsv_h264() {
+        check(Encoder::Qsv, Codec::H264);
+    }
+
+    #[test]
+    fn qsv_h265() {
+        check(Encoder::Qsv, Codec::H265);
+    }
+
+    #[test]
+    fn amf() {
+        check(Encoder::Amf, Codec::H264);
+        check(Encoder::Amf, Codec::H265);
+    }
+
+    #[test]
+    fn software() {
+        check(Encoder::Software, Codec::H264);
+    }
+
+    /// While the network stalls, only raw frames are dropped; ending the
+    /// stream then does not hang.
+    #[test]
+    fn stall() {
+        let _alone = alone();
+        let Some(mut s) = start(Encoder::Software, Codec::H264) else {
+            return;
+        };
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_secs(1));
+            for _ in 0..30 {
+                let f = s.next(Duration::from_secs(2)).unwrap();
+                assert!(f.is_some(), "frame within 2 s");
             }
         }
+        std::thread::sleep(Duration::from_secs(1));
+        let start = Instant::now();
+        drop(s);
+        assert!(start.elapsed() < STOP_TIMEOUT, "{:?}", start.elapsed());
     }
 }

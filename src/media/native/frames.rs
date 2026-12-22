@@ -1,10 +1,15 @@
 //! Encoded frames and pieces of sound in buffers from a fixed pool: a buffer
 //! goes back to the pool when its [`Unit`] is dropped.
 
+use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Duration;
 
 use anyhow::Result;
+
+/// How often to look whether to stop while waiting for a buffer.
+const STOP_CHECK: Duration = Duration::from_millis(500);
 
 /// An encoded frame or a piece of sound.
 pub struct Unit {
@@ -16,8 +21,9 @@ pub struct Unit {
 }
 
 impl Unit {
-    pub fn data(&self) -> Result<&[u8]> {
-        Ok(&self.data)
+    /// (In this form because other backends have to map the data.)
+    pub fn data(&self) -> Result<impl Deref<Target = [u8]> + '_> {
+        Ok(self.data.as_slice())
     }
 }
 
@@ -44,10 +50,22 @@ impl Pool {
         Self { free, back }
     }
 
-    /// A unit with a copy of `data`; waits for a free buffer. `None` if the
-    /// buffers went away with their receiver.
-    pub fn unit(&self, data: &[u8], time: Duration, keyframe: bool) -> Option<Unit> {
-        let mut buffer = self.free.recv().ok()?;
+    /// A unit with a copy of `data`; waits for a free buffer. `None` once
+    /// `stop` is set.
+    pub fn unit(
+        &self,
+        data: &[u8],
+        time: Duration,
+        keyframe: bool,
+        stop: &AtomicBool,
+    ) -> Option<Unit> {
+        let mut buffer = loop {
+            match self.free.recv_timeout(STOP_CHECK) {
+                Ok(buffer) => break buffer,
+                Err(_) if stop.load(Relaxed) => return None,
+                Err(_) => {}
+            }
+        };
         buffer.clear();
         buffer.extend_from_slice(data);
         Some(Unit {

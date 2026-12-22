@@ -12,9 +12,11 @@ categories = ["command-line-utilities", "multimedia::video"]
 
 [features]
 default = ["gstreamer"]
-# Capture and encode with GStreamer. Required on Linux. Without it, Windows
-# uses its own means (Desktop Duplication, Media Foundation, WASAPI).
+# Capture and encode with GStreamer. Required on Linux.
 gstreamer = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video", "dep:gstreamer-allocators"]
+# Instead, on Windows: use its own means (Desktop Duplication, Media
+# Foundation, WASAPI). Build with `--no-default-features --features native`.
+native = ["dep:windows", "dep:windows-core"]
 # Windows: also use x264 and OpenH264 if GStreamer has them. Releases leave
 # them out (patents); Windows brings its own software encoder. Always on for
 # Linux, where they come from the distribution.
@@ -48,19 +50,22 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 
 [target.'cfg(windows)'.dependencies]
 # COM interfaces for capture and encoding without GStreamer
-windows = { version = "0.101", features = [
+windows = { version = "0.101", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
     "Win32_System_Variant",
 ] }
+windows-core = { version = "0.101", optional = true } # for `windows::core::implement`
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

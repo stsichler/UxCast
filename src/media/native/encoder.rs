@@ -10,6 +10,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, PWSTR};
 
+use super::screen::adapters;
 use crate::media::bitstream::Codec;
 use crate::media::video::VideoConfig;
 
@@ -79,7 +80,7 @@ fn subtype(codec: Codec) -> GUID {
 /// An encoder that Windows offers.
 pub struct Found {
     activate: IMFActivate,
-    /// Graphics adapter of a hardware encoder, if it says.
+    /// Graphics adapter of a hardware encoder.
     pub adapter: Option<u64>,
 }
 
@@ -88,23 +89,49 @@ pub fn find(encoder: Encoder, codec: Codec) -> Result<Option<Found>> {
     if !encoder.supports(codec) {
         return Ok(None);
     }
-    let flags = if encoder.is_hardware() {
-        MFT_ENUM_FLAG_HARDWARE
-    } else {
-        MFT_ENUM_FLAG_SYNCMFT
-    };
+    if !encoder.is_hardware() {
+        let found = list(codec, MFT_ENUM_FLAG_SYNCMFT, None)?;
+        let found = found.into_iter().next();
+        return Ok(found.map(|activate| Found {
+            activate,
+            adapter: None,
+        }));
+    }
+    for (_, adapter) in adapters()? {
+        for activate in list(codec, MFT_ENUM_FLAG_HARDWARE, Some(adapter))? {
+            let vendor = string(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+            if vendor.is_some_and(|v| encoder.vendors().iter().any(|e| v.contains(e))) {
+                return Ok(Some(Found {
+                    activate,
+                    adapter: Some(adapter),
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Encoders for `codec`, only those of `adapter` if given (hardware).
+fn list(codec: Codec, flags: MFT_ENUM_FLAG, adapter: Option<u64>) -> Result<Vec<IMFActivate>> {
     let output = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
         guidSubtype: subtype(codec),
     };
     let (mut list, mut count) = (std::ptr::null_mut(), 0);
     // SAFETY: valid pointers; the list and its entries are ours afterwards
-    let all: Vec<IMFActivate> = unsafe {
-        MFTEnumEx(
+    unsafe {
+        let mut attributes = None;
+        MFCreateAttributes(&mut attributes, 1)?;
+        let attributes = attributes.context("no attributes")?;
+        if let Some(luid) = adapter {
+            attributes.SetBlob(&MFT_ENUM_ADAPTER_LUID, &luid.to_ne_bytes())?;
+        }
+        MFTEnum2(
             MFT_CATEGORY_VIDEO_ENCODER,
             flags | MFT_ENUM_FLAG_SORTANDFILTER,
             None,
             Some(&output),
+            &attributes,
             &mut list,
             &mut count,
         )
@@ -113,20 +140,8 @@ pub fn find(encoder: Encoder, codec: Codec) -> Result<Option<Found>> {
             .filter_map(|i| std::ptr::read(list.add(i)))
             .collect();
         CoTaskMemFree(Some(list as _));
-        all
-    };
-    for activate in all {
-        if encoder.is_hardware() {
-            let vendor = string(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
-            if !vendor.is_some_and(|v| encoder.vendors().iter().any(|e| v.contains(e))) {
-                continue;
-            }
-        }
-        // SAFETY: plain value
-        let adapter = unsafe { activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }.ok();
-        return Ok(Some(Found { activate, adapter }));
+        Ok(all)
     }
-    Ok(None)
 }
 
 /// A string attribute.
@@ -163,27 +178,65 @@ pub fn video_type(subtype: &GUID, cfg: &VideoConfig) -> Result<IMFMediaType> {
     }
 }
 
-/// An encoded frame.
-pub struct Output {
-    pub sample: IMFSample,
+/// Takes the encoded frames out of an encoder; for one thread.
+pub struct Outlet {
+    transform: IMFTransform,
+    /// Where the encoder puts its frames, unless it brings its own samples.
+    sample: Option<IMFSample>,
+    asynchronous: bool,
 }
 
-impl Output {
-    /// The access unit (Annex B), capture time (Media Foundation time) and
-    /// whether it is a keyframe; `f` gets them while the data is locked.
-    pub fn read<T>(&self, f: impl FnOnce(&[u8], i64, bool) -> T) -> Result<T> {
-        // SAFETY: the data stays locked while `f` reads it
+impl Outlet {
+    /// The next encoded frame, if there is one. `f` gets the access unit
+    /// (Annex B), its capture time (Media Foundation time) and whether it is
+    /// a keyframe, while the data is locked.
+    pub fn next<T>(&self, f: impl FnOnce(&[u8], i64, bool) -> T) -> Result<Option<T>> {
+        loop {
+            let mut buffer = MFT_OUTPUT_DATA_BUFFER {
+                pSample: ManuallyDrop::new(self.sample.clone()),
+                ..Default::default()
+            };
+            let mut status = 0;
+            // SAFETY: the sample and events in `buffer` are released here
+            let (result, sample) = unsafe {
+                let buffers = std::slice::from_mut(&mut buffer);
+                let result = self.transform.ProcessOutput(0, buffers, &mut status);
+                ManuallyDrop::drop(&mut buffer.pEvents);
+                (result, ManuallyDrop::take(&mut buffer.pSample))
+            };
+            match result {
+                Ok(()) => {
+                    let sample = sample.context("encoder gave no frame")?;
+                    return Self::read(&sample, f).map(Some);
+                }
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
+                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                    // SAFETY: plain values
+                    unsafe {
+                        let t = self.transform.GetOutputAvailableType(0, 0)?;
+                        self.transform.SetOutputType(0, &t, 0)?;
+                    }
+                    // An asynchronous encoder announces the frame again
+                    if self.asynchronous {
+                        return Ok(None);
+                    }
+                }
+                Err(e) => bail!("encoder gives no frame: {e}"),
+            }
+        }
+    }
+
+    fn read<T>(sample: &IMFSample, f: impl FnOnce(&[u8], i64, bool) -> T) -> Result<T> {
+        // SAFETY: the data stays locked while it is read
         unsafe {
-            let time = self.sample.GetSampleTime()?;
-            let keyframe = self
-                .sample
-                .GetUINT32(&MFSampleExtension_CleanPoint)
-                .unwrap_or(0)
-                != 0;
-            let buffer = self.sample.ConvertToContiguousBuffer()?;
+            let time = sample.GetSampleTime()?;
+            let keyframe = sample.GetUINT32(&MFSampleExtension_CleanPoint);
+            let keyframe = keyframe.unwrap_or(0) != 0;
+            let buffer = sample.ConvertToContiguousBuffer()?;
             let (mut p, mut len) = (std::ptr::null_mut(), 0);
             buffer.Lock(&mut p, None, Some(&mut len))?;
-            let result = f(std::slice::from_raw_parts(p, len as usize), time, keyframe);
+            let data = std::slice::from_raw_parts(p, len as usize);
+            let result = f(data, time, keyframe);
             buffer.Unlock()?;
             Ok(result)
         }
@@ -197,9 +250,8 @@ pub struct Mft {
     codec_api: ICodecAPI,
     /// Events of an asynchronous encoder: it asks for input and announces output.
     pub events: Option<IMFMediaEventGenerator>,
-    /// The encoder brings the samples for its output; else `output_sample`.
-    provides: bool,
-    output_sample: Option<IMFSample>,
+    /// The way out for encoded frames, until somebody takes it.
+    pub outlet: Option<Outlet>,
     pub input_type: IMFMediaType,
 }
 
@@ -228,8 +280,7 @@ impl Mft {
                 codec_api: transform.cast().context("encoder without settings")?,
                 transform,
                 events,
-                provides: false,
-                output_sample: None,
+                outlet: None,
                 input_type: video_type(&MFVideoFormat_NV12, cfg)?,
             };
             if let Some(m) = manager {
@@ -262,13 +313,19 @@ impl Mft {
                 .SetInputType(0, &mft.input_type, 0)
                 .context("encoder does not take NV12")?;
             let info = mft.transform.GetOutputStreamInfo(0)?;
-            mft.provides = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
-            if !mft.provides {
-                let sample = MFCreateSample()?;
+            let provides = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
+            let mut sample = None;
+            if !provides {
                 let size = info.cbSize.max(crate::media::FRAME_BUFFER as u32);
-                sample.AddBuffer(&MFCreateMemoryBuffer(size)?)?;
-                mft.output_sample = Some(sample);
+                let own = MFCreateSample()?;
+                own.AddBuffer(&MFCreateMemoryBuffer(size)?)?;
+                sample = Some(own);
             }
+            mft.outlet = Some(Outlet {
+                transform: mft.transform.clone(),
+                sample,
+                asynchronous: mft.events.is_some(),
+            });
             mft.transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             mft.transform
@@ -293,63 +350,8 @@ impl Mft {
             .context("encoder does not take the frame")
     }
 
-    /// The next encoded frame, if there is one.
-    pub fn output(&self) -> Result<Option<Output>> {
-        output(
-            &self.transform,
-            self.output_sample.as_ref(),
-            self.events.is_some(),
-        )
-    }
-
     pub fn transform(&self) -> IMFTransform {
         self.transform.clone()
-    }
-
-    /// Where the encoder puts its frames, unless it brings its own.
-    pub fn output_sample(&self) -> Option<IMFSample> {
-        self.output_sample.clone()
-    }
-}
-
-/// The next encoded frame of `transform`, if there is one. `sample`: where
-/// to put it, unless the encoder brings its own.
-pub fn output(
-    transform: &IMFTransform,
-    sample: Option<&IMFSample>,
-    asynchronous: bool,
-) -> Result<Option<Output>> {
-    loop {
-        let mut buffer = MFT_OUTPUT_DATA_BUFFER {
-            pSample: ManuallyDrop::new(sample.cloned()),
-            ..Default::default()
-        };
-        let mut status = 0;
-        // SAFETY: the sample and events in `buffer` are released below
-        let (result, sample) = unsafe {
-            let result = transform.ProcessOutput(0, std::slice::from_mut(&mut buffer), &mut status);
-            ManuallyDrop::drop(&mut buffer.pEvents);
-            (result, ManuallyDrop::take(&mut buffer.pSample))
-        };
-        match result {
-            Ok(()) => {
-                let sample = sample.context("encoder gave no frame")?;
-                return Ok(Some(Output { sample }));
-            }
-            Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
-            Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                // SAFETY: plain values
-                unsafe {
-                    let t = transform.GetOutputAvailableType(0, 0)?;
-                    transform.SetOutputType(0, &t, 0)?;
-                }
-                // An asynchronous encoder announces the frame again
-                if asynchronous {
-                    return Ok(None);
-                }
-            }
-            Err(e) => bail!("encoder gives no frame: {e}"),
-        }
     }
 }
 

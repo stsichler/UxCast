@@ -7,6 +7,7 @@
 //! from a fixed pool ([`frames`]).
 
 mod audio;
+mod cursor;
 mod encoder;
 mod frames;
 mod scale;
@@ -15,10 +16,11 @@ mod video;
 
 pub use audio::Audio;
 pub use encoder::Encoder;
-pub use frames::Unit;
 pub use video::{Attempt, Capture, Video, open};
 
+use std::os::windows::io::AsRawHandle;
 use std::sync::OnceLock;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -26,6 +28,8 @@ use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_NOSOCKET, MFS
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx, CoUninitialize,
 };
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 /// Start COM and Media Foundation for the whole process; may be called more
 /// than once.
@@ -61,6 +65,16 @@ impl Drop for ComThread {
     fn drop(&mut self) {
         // SAFETY: after a successful CoInitializeEx on this thread
         unsafe { CoUninitialize() };
+    }
+}
+
+/// Wait for the end of a thread, at most for `limit`. One that hangs goes on
+/// without us.
+fn join_within(thread: JoinHandle<()>, limit: Duration) {
+    // SAFETY: the handle is valid as long as `thread`
+    let ended = unsafe { WaitForSingleObject(thread.as_raw_handle(), limit.as_millis() as u32) };
+    if ended == WAIT_OBJECT_0 {
+        let _ = thread.join();
     }
 }
 

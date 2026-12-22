@@ -46,11 +46,11 @@ fn rects(input: (u32, u32), output: (u32, u32), zoom: Zoom) -> (RECT, RECT) {
         Zoom::Stretch => (all_in, all_out),
         Zoom::Fit if wide > high => {
             let h = (u64::from(ow) * u64::from(ih) / u64::from(iw)) as u32 & !1;
-            (all_in, rect(0, (oh - h) / 2 & !1, ow, h))
+            (all_in, rect(0, ((oh - h) / 2) & !1, ow, h))
         }
         Zoom::Fit => {
             let w = (u64::from(oh) * u64::from(iw) / u64::from(ih)) as u32 & !1;
-            (all_in, rect((ow - w) / 2 & !1, 0, w, oh))
+            (all_in, rect(((ow - w) / 2) & !1, 0, w, oh))
         }
         Zoom::Fill if wide > high => {
             let w = (u64::from(ih) * u64::from(ow) / u64::from(oh)) as u32;

@@ -9,6 +9,8 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::Interface;
 
+use super::cursor::Cursor;
+
 /// How long to wait for the first picture of the screen, in ms.
 const FIRST_PICTURE_MS: u32 = 500;
 
@@ -42,12 +44,83 @@ impl Device {
             let _ = device
                 .cast::<ID3D11Multithread>()?
                 .SetMultithreadProtected(true);
-            let luid = adapter.GetDesc1()?.AdapterLuid;
             Ok(Self {
                 device,
                 context: context.context("no device context")?,
-                adapter: u64::from(luid.LowPart) | (luid.HighPart as u64) << 32,
+                adapter: luid(adapter)?,
             })
+        }
+    }
+
+    /// A device of the first adapter, which normally has the main screen.
+    pub fn first() -> Result<Self> {
+        let adapters = adapters()?;
+        Self::new(&adapters.first().context("no graphics adapter")?.0)
+    }
+
+    /// To read `texture` in shaders.
+    pub fn shader_view(
+        &self,
+        texture: &ID3D11Texture2D,
+    ) -> Result<Option<ID3D11ShaderResourceView>> {
+        let mut view = None;
+        // SAFETY: valid pointers
+        unsafe {
+            self.device
+                .CreateShaderResourceView(texture, None, Some(&mut view))?
+        };
+        Ok(view)
+    }
+
+    /// To draw into `texture`.
+    pub fn target_view(&self, texture: &ID3D11Texture2D) -> Result<Option<ID3D11RenderTargetView>> {
+        let mut view = None;
+        // SAFETY: valid pointers
+        unsafe {
+            self.device
+                .CreateRenderTargetView(texture, None, Some(&mut view))?
+        };
+        Ok(view)
+    }
+
+    /// A picture (BGRA) of `size` with these pixels.
+    pub fn picture(&self, size: (u32, u32), pixels: &[u8]) -> Result<ID3D11Texture2D> {
+        assert_eq!(pixels.len(), (size.0 * size.1 * 4) as usize);
+        let picture = self.texture(&picture_desc(size))?;
+        let data = pixels.as_ptr().cast();
+        // SAFETY: the data fits the texture
+        unsafe {
+            self.context
+                .UpdateSubresource(&picture, 0, None, data, size.0 * 4, 0)
+        };
+        Ok(picture)
+    }
+
+    /// The pixels of a picture (BGRA).
+    #[cfg(test)]
+    pub fn read(&self, picture: &ID3D11Texture2D) -> Result<Vec<u8>> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: rows of the mapped texture have the given distance
+        unsafe {
+            picture.GetDesc(&mut desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let staging = self.texture(&desc)?;
+            self.context.CopyResource(&staging, picture);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let mut pixels = Vec::new();
+            for row in 0..desc.Height as usize {
+                let data = mapped
+                    .pData
+                    .cast::<u8>()
+                    .add(row * mapped.RowPitch as usize);
+                pixels.extend(std::slice::from_raw_parts(data, desc.Width as usize * 4));
+            }
+            self.context.Unmap(&staging, 0);
+            Ok(pixels)
         }
     }
 
@@ -58,6 +131,25 @@ impl Device {
         unsafe { self.device.CreateTexture2D(desc, None, Some(&mut texture)) }
             .context("cannot create texture")?;
         texture.context("no texture")
+    }
+}
+
+/// An adapter's LUID, as Media Foundation gives it.
+fn luid(adapter: &IDXGIAdapter1) -> Result<u64> {
+    // SAFETY: plain values
+    let luid = unsafe { adapter.GetDesc1()? }.AdapterLuid;
+    Ok(u64::from(luid.LowPart) | (luid.HighPart as u64) << 32)
+}
+
+/// All graphics adapters with their LUIDs.
+pub fn adapters() -> Result<Vec<(IDXGIAdapter1, u64)>> {
+    // SAFETY: plain values
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().context("no DXGI")?;
+        (0..)
+            .map_while(|i| factory.EnumAdapters1(i).ok())
+            .map(|a| luid(&a).map(|l| (a, l)))
+            .collect()
     }
 }
 
@@ -83,18 +175,46 @@ fn picture_desc(size: (u32, u32)) -> D3D11_TEXTURE2D_DESC {
 pub struct Screen {
     output: IDXGIOutput1,
     duplication: Option<IDXGIOutputDuplication>,
-    picture: ID3D11Texture2D,
+    cursor: Cursor,
+    pictures: Pictures,
     size: (u32, u32),
+}
+
+/// The newest picture of the screen.
+struct Pictures {
+    /// Without the pointer.
+    plain: ID3D11Texture2D,
+    plain_view: Option<ID3D11ShaderResourceView>,
+    /// With the pointer.
+    shown: ID3D11Texture2D,
+    shown_view: Option<ID3D11RenderTargetView>,
+}
+
+impl Pictures {
+    fn new(device: &Device, size: (u32, u32)) -> Result<Self> {
+        let desc = picture_desc(size);
+        let (plain, shown) = (device.texture(&desc)?, device.texture(&desc)?);
+        Ok(Self {
+            plain_view: device.shader_view(&plain)?,
+            shown_view: device.target_view(&shown)?,
+            plain,
+            shown,
+        })
+    }
+
+    fn draw(&self, device: &Device, cursor: &Cursor) {
+        // SAFETY: same size and format
+        unsafe { device.context.CopyResource(&self.shown, &self.plain) };
+        cursor.draw(device, &self.plain_view, &self.shown_view);
+    }
 }
 
 /// The output at the origin of the desktop and its adapter.
 fn primary_output() -> Result<(IDXGIAdapter1, IDXGIOutput1)> {
-    // SAFETY: plain values
-    unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().context("no DXGI")?;
-        let mut a = 0;
-        while let Ok(adapter) = factory.EnumAdapters1(a) {
-            let mut o = 0;
+    for (adapter, _) in adapters()? {
+        let mut o = 0;
+        // SAFETY: plain values
+        unsafe {
             while let Ok(output) = adapter.EnumOutputs(o) {
                 let r = output.GetDesc()?.DesktopCoordinates;
                 if (r.left, r.top) == (0, 0) {
@@ -102,7 +222,6 @@ fn primary_output() -> Result<(IDXGIAdapter1, IDXGIOutput1)> {
                 }
                 o += 1;
             }
-            a += 1;
         }
     }
     bail!("no monitor found")
@@ -119,7 +238,8 @@ impl Screen {
         let mut screen = Self {
             output,
             duplication: Some(duplication),
-            picture: device.texture(&picture_desc(size))?,
+            cursor: Cursor::new(&device)?,
+            pictures: Pictures::new(&device, size)?,
             size,
         };
         screen.update(&device, FIRST_PICTURE_MS)?;
@@ -131,7 +251,7 @@ impl Screen {
     }
 
     pub fn picture(&self) -> &ID3D11Texture2D {
-        &self.picture
+        &self.pictures.shown
     }
 
     /// Take the newest picture, waiting up to `wait_ms` for one. Returns
@@ -154,11 +274,16 @@ impl Screen {
                 }
                 Err(e) => return Err(e).context("cannot capture the screen"),
             }
+            let mut changed = self.cursor.update(device, duplication, &info)?;
             if let Some(r) = resource.filter(|_| info.LastPresentTime != 0) {
                 let texture: ID3D11Texture2D = r.cast()?;
-                device.context.CopyResource(&self.picture, &texture);
+                device.context.CopyResource(&self.pictures.plain, &texture);
+                changed = true;
             }
             duplication.ReleaseFrame()?;
+            if changed {
+                self.pictures.draw(device, &self.cursor);
+            }
         }
         Ok(false)
     }
@@ -176,7 +301,7 @@ impl Screen {
         if size == self.size {
             return Ok(false);
         }
-        self.picture = device.texture(&picture_desc(size))?;
+        self.pictures = Pictures::new(device, size)?;
         self.size = size;
         Ok(true)
     }
@@ -204,25 +329,9 @@ const WHITE: u32 = 0xffff_ffff;
 
 impl TestPattern {
     pub fn open(size: (u32, u32)) -> Result<(Device, Self)> {
-        // SAFETY: plain values
-        let adapter = unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1().context("no DXGI")?;
-            factory.EnumAdapters1(0).context("no graphics adapter")?
-        };
-        let device = Device::new(&adapter)?;
-        let picture = device.texture(&picture_desc(size))?;
-        let grey = vec![GREY; (size.0 * size.1) as usize];
-        // SAFETY: the data fits the texture
-        unsafe {
-            device.context.UpdateSubresource(
-                &picture,
-                0,
-                None,
-                grey.as_ptr().cast(),
-                size.0 * 4,
-                0,
-            );
-        }
+        let device = Device::first()?;
+        let grey = GREY.to_ne_bytes().repeat((size.0 * size.1) as usize);
+        let picture = device.picture(size, &grey)?;
         let side = (size.1 / 4).max(2);
         let pixels = (side * side) as usize;
         let pattern = Self {
