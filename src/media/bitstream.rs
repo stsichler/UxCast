@@ -68,7 +68,8 @@ impl ParameterSets {
     }
 
     /// Take over the parameter sets from an access unit (4-byte lengths);
-    /// returns whether they are new.
+    /// returns whether they are new. Types that it lacks stay as they are:
+    /// Intel's H.264 encoder repeats only the PPS before other frames.
     pub fn update(&mut self, codec: Codec, au: &[u8]) -> bool {
         self.found.clear();
         for nal in nal_units(au) {
@@ -76,11 +77,18 @@ impl ParameterSets {
                 push_nal(&mut self.found, nal);
             }
         }
-        let new = !self.found.is_empty() && self.found != self.current;
-        if new {
-            std::mem::swap(&mut self.found, &mut self.current);
+        let known = |nal| nal_units(&self.current).any(|n| n == nal);
+        if nal_units(&self.found).all(known) {
+            return false;
         }
-        new
+        for nal in nal_units(&self.current) {
+            let kind = codec.nal_type(nal[0]);
+            if !nal_units(&self.found).any(|n| codec.nal_type(n[0]) == kind) {
+                push_nal(&mut self.found, nal);
+            }
+        }
+        std::mem::swap(&mut self.found, &mut self.current);
+        true
     }
 }
 
@@ -383,6 +391,10 @@ pub mod tests {
         assert!(!sets.update(Codec::H264, &au(&[&[0x41, 3]])));
         assert!(!sets.update(Codec::H264, &key));
         assert!(sets.update(Codec::H264, &au(&[&[0x67, 9], &[0x68, 2], &[0x65, 3]])));
+        // the SPS stays if only a PPS comes
+        assert!(!sets.update(Codec::H264, &au(&[&[0x68, 2], &[0x41, 3]])));
+        assert!(sets.update(Codec::H264, &au(&[&[0x68, 4], &[0x41, 3]])));
+        assert_eq!(sets.current, au(&[&[0x68, 4], &[0x67, 9]]));
     }
 
     #[test]
