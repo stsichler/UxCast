@@ -45,7 +45,7 @@ pub enum Encoder {
     Auto,
     #[cfg_attr(
         target_os = "linux",
-        doc = "NVIDIA NVENC (nvcudah264enc, nvcudah265enc)"
+        doc = "NVIDIA NVENC (nvcudah264enc, nvcudah265enc; GStreamer 1.28: nvh264enc, nvh265enc)"
     )]
     #[cfg_attr(windows, doc = "NVIDIA NVENC (nvd3d11h264enc, nvd3d11h265enc)")]
     Nvenc,
@@ -115,9 +115,9 @@ impl Encoder {
     fn element(self, codec: Codec) -> Option<&'static str> {
         Some(match (self, codec) {
             #[cfg(target_os = "linux")]
-            (Encoder::Nvenc, Codec::H264) => "nvcudah264enc",
+            (Encoder::Nvenc, Codec::H264) => newest("nvcudah264enc", "nvh264enc"),
             #[cfg(target_os = "linux")]
-            (Encoder::Nvenc, Codec::H265) => "nvcudah265enc",
+            (Encoder::Nvenc, Codec::H265) => newest("nvcudah265enc", "nvh265enc"),
             #[cfg(windows)]
             (Encoder::Nvenc, Codec::H264) => "nvd3d11h264enc",
             #[cfg(windows)]
@@ -163,12 +163,12 @@ impl Encoder {
         };
         match self {
             #[cfg(target_os = "linux")]
-            Encoder::Nvenc => format!(
+            Encoder::Nvenc if element.starts_with("nvcuda") => format!(
                 "{element} preset=p4 tune=ultra-low-latency rate-control=cbr \
                  zero-reorder-delay=true b-frames=0 aud=false bitrate={kbps} gop-size={gop} ! {caps},{profile}"
             ),
-            // Same settings, older property names
-            #[cfg(windows)]
+            // Same settings, older property names (Windows; Linux with
+            // GStreamer 1.28, where the CUDA encoder is called nvh264enc)
             Encoder::Nvenc => format!(
                 "{element} preset=p4 tune=ultra-low-latency rc-mode=cbr \
                  zerolatency=true bframes=0 aud=false bitrate={kbps} gop-size={gop} ! {caps},{profile}"
@@ -202,6 +202,17 @@ impl Encoder {
             ),
             Encoder::Auto => unreachable!("auto is resolved before"),
         }
+    }
+}
+
+/// `name`, or `before` if there is no element of that name: GStreamer 1.28
+/// calls NVIDIA's CUDA encoders nvh264enc/nvh265enc again.
+#[cfg(target_os = "linux")]
+fn newest(name: &'static str, before: &'static str) -> &'static str {
+    if gst::ElementFactory::find(name).is_some() {
+        name
+    } else {
+        before
     }
 }
 
