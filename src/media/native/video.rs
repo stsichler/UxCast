@@ -5,9 +5,9 @@
 //! and hands it over. If the encoder or the network falls behind, raw frames
 //! are dropped, encoded ones never (that would break the stream).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -96,7 +96,9 @@ struct Shared {
     /// Encoded frames waiting for the caller.
     waiting: AtomicU64,
     /// Frames the encoder asked for (asynchronous encoders).
-    wanted: AtomicU32,
+    wanted: Mutex<u32>,
+    /// `wanted` rose.
+    asked: Condvar,
     /// Ask the encoder for a keyframe.
     keyframe: AtomicBool,
     /// While set, report each dropped raw frame here.
@@ -113,6 +115,25 @@ impl Shared {
 
     fn take_error(&self) -> Option<Error> {
         self.failed.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// The encoder asks for a frame.
+    fn ask(&self) {
+        *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.asked.notify_one();
+    }
+
+    /// Wait until the encoder asks for a frame, at most for `limit`. Returns
+    /// whether it did.
+    fn asked_within(&self, limit: Duration) -> bool {
+        let wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        let result = self.asked.wait_timeout_while(wanted, limit, |w| *w == 0);
+        *result.unwrap_or_else(|e| e.into_inner()).0 > 0
+    }
+
+    /// The encoder gets a frame that it asked for.
+    fn answer(&self) {
+        *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
     }
 
     fn overrun(&self) {
@@ -141,7 +162,8 @@ impl Video {
             stop: AtomicBool::new(false),
             failed: Mutex::new(None),
             waiting: AtomicU64::new(0),
-            wanted: AtomicU32::new(0),
+            wanted: Mutex::new(0),
+            asked: Condvar::new(),
             keyframe: AtomicBool::new(false),
             overruns: Mutex::new(None),
         });
@@ -499,7 +521,7 @@ impl Session {
             if self.source.update(&self.device)? {
                 self.scaler = new_scaler(&self.device, &self.source, cfg)?;
             }
-            if !self.encoder_ready() {
+            if !self.encoder_ready(period / 2) {
                 self.shared.overrun();
                 continue;
             }
@@ -519,7 +541,7 @@ impl Session {
                 self.mft.force_keyframe()?;
             }
             if self.mft.events.is_some() {
-                self.shared.wanted.fetch_sub(1, Relaxed);
+                self.shared.answer();
             }
             self.mft.input(&sample)?;
             if let Some(output) = &mut self.output {
@@ -529,11 +551,11 @@ impl Session {
         Ok(())
     }
 
-    /// Whether the encoder takes a frame now: it asked for one, and there is
-    /// room for the result.
-    fn encoder_ready(&self) -> bool {
-        let asked = self.mft.events.is_none() || self.shared.wanted.load(Relaxed) > 0;
-        asked && self.shared.waiting.load(Relaxed) < ENCODED_QUEUE
+    /// Whether the encoder takes a frame: there is room for the result, and it
+    /// asks for one within `limit` (sometimes one frame takes it longer).
+    fn encoder_ready(&self, limit: Duration) -> bool {
+        self.shared.waiting.load(Relaxed) < ENCODED_QUEUE
+            && (self.mft.events.is_none() || self.shared.asked_within(limit))
     }
 
     /// Scale the newest picture into `sample`.
@@ -653,7 +675,7 @@ fn handle_events(
         // SAFETY: plain value
         let kind = MF_EVENT_TYPE(unsafe { event.GetType()? } as i32);
         if kind == METransformNeedInput {
-            shared.wanted.fetch_add(1, Relaxed);
+            shared.ask();
         } else if kind == METransformHaveOutput && output.pass_on(shared)?.is_none() {
             return Ok(());
         }
