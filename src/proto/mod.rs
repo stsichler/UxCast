@@ -4,13 +4,13 @@
 mod audio;
 mod mirror;
 mod pairing;
+mod plist;
 mod rtsp;
 mod session;
 mod srp;
 mod timing;
 
 use anyhow::{Context, Result};
-use plist::{Dictionary, Value};
 
 pub use audio::AudioSender;
 pub use mirror::MirrorSender;
@@ -23,13 +23,6 @@ pub fn random<const N: usize>() -> [u8; N] {
     b
 }
 
-fn to_plist(d: Dictionary) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    plist::to_writer_binary(&mut out, &Value::Dictionary(d))?;
-    Ok(out)
-}
-
-fn from_plist(body: &[u8]) -> Result<Dictionary> {
-    let v: Value = plist::from_bytes(body).context("reply is not a plist")?;
-    v.into_dictionary().context("reply is not a dictionary")
+fn from_plist(body: &[u8]) -> Result<plist::Dictionary> {
+    plist::read(body).context("reply is not a binary plist")
 }

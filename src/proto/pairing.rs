@@ -18,12 +18,12 @@ use aes_gcm::aead::{Aead, KeyInit};
 use anyhow::{Context, Result, bail};
 use ctr::cipher::{KeyIvInit, StreamCipher};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use plist::{Dictionary, Value};
 use sha2::{Digest, Sha512};
 use x25519_dalek::{PublicKey, StaticSecret};
 
+use super::plist::{self, Dictionary, Value};
 use super::rtsp::{BINARY_PLIST, OCTET_STREAM, Rtsp};
-use super::{from_plist, random, srp, to_plist};
+use super::{from_plist, random, srp};
 
 type Aes128Ctr = ctr::Ctr128BE<Aes128>;
 type Aes128Gcm16 = AesGcm<Aes128, U16>;
@@ -106,8 +106,13 @@ pub fn pair_with_pin(
     pin: &str,
 ) -> Result<Option<[u8; 32]>> {
     let mut step = |values: Vec<(&str, Value)>| -> Result<Option<Dictionary>> {
-        let d: Dictionary = values.into_iter().collect();
-        let r = rtsp.send("POST", "/pair-setup-pin", Some(BINARY_PLIST), &to_plist(d)?)?;
+        let d: Dictionary = values.into_iter().map(|(k, v)| (k.into(), v)).collect();
+        let r = rtsp.send(
+            "POST",
+            "/pair-setup-pin",
+            Some(BINARY_PLIST),
+            &plist::write(d),
+        )?;
         match r.status {
             200 => Ok(Some(from_plist(&r.body).context("PIN pairing")?)),
             AUTHENTICATION_FAILURE => Ok(None),

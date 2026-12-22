@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
-use plist::{Dictionary, Value};
 use sha2::{Digest, Sha512};
 
 use super::pairing::{self, Paired};
+use super::plist::{self, Dictionary, Value};
 use super::rtsp::{BINARY_PLIST, Rtsp};
 use super::timing::TimingServer;
-use super::{from_plist, random, to_plist};
+use super::{from_plist, random};
 use crate::media::alac;
 use crate::os;
 
@@ -112,7 +112,7 @@ impl Session {
         d.insert("sourceVersion".into(), env!("CARGO_PKG_VERSION").into());
         d.insert("timingProtocol".into(), "NTP".into());
         d.insert("timingPort".into(), u64::from(timing.port()).into());
-        let r = rtsp.request("SETUP", &url, Some(BINARY_PLIST), &to_plist(d)?)?;
+        let r = rtsp.request("SETUP", &url, Some(BINARY_PLIST), &plist::write(d))?;
         let reply = from_plist(&r.body).context("SETUP")?;
         let Ok(timing_port) = port(&reply, "timingPort") else {
             bail!("SETUP: receiver did not accept the session (no timing port in reply)");
@@ -177,7 +177,7 @@ impl Session {
         );
         let r = self
             .rtsp
-            .request("SETUP", &self.url, Some(BINARY_PLIST), &to_plist(d)?)?;
+            .request("SETUP", &self.url, Some(BINARY_PLIST), &plist::write(d))?;
         let reply = from_plist(&r.body).context("SETUP")?;
         let streams = reply
             .get("streams")
@@ -276,7 +276,7 @@ fn pair_with_pin(
 fn wants_pin(rtsp: &mut Rtsp) -> Result<bool> {
     let mut d = Dictionary::new();
     d.insert("qualifier".into(), Value::Array(vec!["txtRAOP".into()]));
-    let r = rtsp.send("GET", "/info", Some(BINARY_PLIST), &to_plist(d)?)?;
+    let r = rtsp.send("GET", "/info", Some(BINARY_PLIST), &plist::write(d))?;
     let reply = from_plist(&r.body).unwrap_or_default();
     let txt = reply.get("txtRAOP").and_then(Value::as_data);
     let flags = txt.and_then(|t| txt_value(t, "sf"));
@@ -438,7 +438,7 @@ mod tests {
         assert_eq!(port(&s, "dataPort").unwrap(), 7100);
         assert!(port(&s, "controlPort").is_err());
         assert!(port(&s, "eventPort").is_err());
-        let bytes = to_plist(s).unwrap();
+        let bytes = plist::write(s);
         assert_eq!(get_u64(&from_plist(&bytes).unwrap(), "type"), Some(96));
     }
 }
