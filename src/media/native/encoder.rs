@@ -1,0 +1,369 @@
+//! H.264/H.265 encoders of Media Foundation: those of the graphics drivers,
+//! and the software encoder of Windows.
+
+use std::mem::ManuallyDrop;
+
+use anyhow::{Context, Result, bail};
+use clap::ValueEnum;
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Variant::VARIANT;
+use windows::core::{GUID, Interface, PWSTR};
+
+use crate::media::bitstream::Codec;
+use crate::media::video::VideoConfig;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Encoder {
+    /// First one that works: nvenc, qsv, amf, software
+    Auto,
+    /// NVIDIA NVENC
+    Nvenc,
+    /// Intel Quick Sync Video
+    Qsv,
+    /// AMD graphics
+    Amf,
+    /// The software encoder of Windows (H.264 only)
+    Software,
+}
+
+impl Encoder {
+    pub const CANDIDATES: &[Encoder] = &[
+        Encoder::Nvenc,
+        Encoder::Qsv,
+        Encoder::Amf,
+        Encoder::Software,
+    ];
+
+    pub fn is_hardware(self) -> bool {
+        !matches!(self, Encoder::Auto | Encoder::Software)
+    }
+
+    /// H.265 is too slow in software (18.5 frames/s for 1080p).
+    pub fn supports(self, codec: Codec) -> bool {
+        self != Encoder::Auto && (self.is_hardware() || codec == Codec::H264)
+    }
+
+    /// Name for a supported codec.
+    pub fn name(self, codec: Codec) -> &'static str {
+        match (self, codec) {
+            (Encoder::Nvenc, Codec::H264) => "NVIDIA H.264 Encoder MFT",
+            (Encoder::Nvenc, Codec::H265) => "NVIDIA HEVC Encoder MFT",
+            (Encoder::Qsv, Codec::H264) => "Intel Quick Sync H.264 Encoder MFT",
+            (Encoder::Qsv, Codec::H265) => "Intel Quick Sync HEVC Encoder MFT",
+            (Encoder::Amf, Codec::H264) => "AMD H.264 Encoder MFT",
+            (Encoder::Amf, Codec::H265) => "AMD HEVC Encoder MFT",
+            (Encoder::Software, Codec::H264) => "Windows H.264 Encoder MFT",
+            _ => panic!("unsupported codec"),
+        }
+    }
+
+    /// PCI vendor as Media Foundation names it.
+    fn vendors(self) -> &'static [&'static str] {
+        match self {
+            Encoder::Nvenc => &["VEN_10DE"],
+            Encoder::Qsv => &["VEN_8086"],
+            Encoder::Amf => &["VEN_1002", "VEN_1022"],
+            Encoder::Auto | Encoder::Software => &[],
+        }
+    }
+}
+
+fn subtype(codec: Codec) -> GUID {
+    match codec {
+        Codec::H264 => MFVideoFormat_H264,
+        Codec::H265 => MFVideoFormat_HEVC,
+    }
+}
+
+/// An encoder that Windows offers.
+pub struct Found {
+    activate: IMFActivate,
+    /// Graphics adapter of a hardware encoder, if it says.
+    pub adapter: Option<u64>,
+}
+
+/// The encoder of this kind for `codec`, if Windows has one.
+pub fn find(encoder: Encoder, codec: Codec) -> Result<Option<Found>> {
+    if !encoder.supports(codec) {
+        return Ok(None);
+    }
+    let flags = if encoder.is_hardware() {
+        MFT_ENUM_FLAG_HARDWARE
+    } else {
+        MFT_ENUM_FLAG_SYNCMFT
+    };
+    let output = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: subtype(codec),
+    };
+    let (mut list, mut count) = (std::ptr::null_mut(), 0);
+    // SAFETY: valid pointers; the list and its entries are ours afterwards
+    let all: Vec<IMFActivate> = unsafe {
+        MFTEnumEx(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            flags | MFT_ENUM_FLAG_SORTANDFILTER,
+            None,
+            Some(&output),
+            &mut list,
+            &mut count,
+        )
+        .context("cannot list encoders")?;
+        let all = (0..count as usize)
+            .filter_map(|i| std::ptr::read(list.add(i)))
+            .collect();
+        CoTaskMemFree(Some(list as _));
+        all
+    };
+    for activate in all {
+        if encoder.is_hardware() {
+            let vendor = string(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+            if !vendor.is_some_and(|v| encoder.vendors().iter().any(|e| v.contains(e))) {
+                continue;
+            }
+        }
+        // SAFETY: plain value
+        let adapter = unsafe { activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }.ok();
+        return Ok(Some(Found { activate, adapter }));
+    }
+    Ok(None)
+}
+
+/// A string attribute.
+fn string(attributes: &IMFActivate, key: &GUID) -> Option<String> {
+    let (mut s, mut len) = (PWSTR::null(), 0);
+    // SAFETY: the string is ours afterwards
+    unsafe {
+        attributes.GetAllocatedString(key, &mut s, &mut len).ok()?;
+        let text = s.to_string().ok();
+        CoTaskMemFree(Some(s.0 as _));
+        text
+    }
+}
+
+/// Frame format with size, rate and colours: BT.709, 16-235.
+pub fn video_type(subtype: &GUID, cfg: &VideoConfig) -> Result<IMFMediaType> {
+    // SAFETY: plain values
+    unsafe {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+        t.SetUINT64(
+            &MF_MT_FRAME_SIZE,
+            u64::from(cfg.width) << 32 | u64::from(cfg.height),
+        )?;
+        t.SetUINT64(&MF_MT_FRAME_RATE, u64::from(cfg.fps) << 32 | 1)?;
+        t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
+        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+        Ok(t)
+    }
+}
+
+/// An encoded frame.
+pub struct Output {
+    pub sample: IMFSample,
+}
+
+impl Output {
+    /// The access unit (Annex B), capture time (Media Foundation time) and
+    /// whether it is a keyframe; `f` gets them while the data is locked.
+    pub fn read<T>(&self, f: impl FnOnce(&[u8], i64, bool) -> T) -> Result<T> {
+        // SAFETY: the data stays locked while `f` reads it
+        unsafe {
+            let time = self.sample.GetSampleTime()?;
+            let keyframe = self
+                .sample
+                .GetUINT32(&MFSampleExtension_CleanPoint)
+                .unwrap_or(0)
+                != 0;
+            let buffer = self.sample.ConvertToContiguousBuffer()?;
+            let (mut p, mut len) = (std::ptr::null_mut(), 0);
+            buffer.Lock(&mut p, None, Some(&mut len))?;
+            let result = f(std::slice::from_raw_parts(p, len as usize), time, keyframe);
+            buffer.Unlock()?;
+            Ok(result)
+        }
+    }
+}
+
+/// A running encoder.
+pub struct Mft {
+    activate: IMFActivate,
+    transform: IMFTransform,
+    codec_api: ICodecAPI,
+    /// Events of an asynchronous encoder: it asks for input and announces output.
+    pub events: Option<IMFMediaEventGenerator>,
+    /// The encoder brings the samples for its output; else `output_sample`.
+    provides: bool,
+    output_sample: Option<IMFSample>,
+    pub input_type: IMFMediaType,
+}
+
+impl Mft {
+    /// `manager`: frames come in graphics memory of that device.
+    pub fn start(
+        found: &Found,
+        codec: Codec,
+        cfg: &VideoConfig,
+        manager: Option<&IMFDXGIDeviceManager>,
+    ) -> Result<Self> {
+        // SAFETY: plain values; the encoder is shut down on drop
+        unsafe {
+            let transform: IMFTransform = found
+                .activate
+                .ActivateObject()
+                .context("cannot create encoder")?;
+            let attributes = transform.GetAttributes()?;
+            let mut events = None;
+            if attributes.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
+                attributes.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
+                events = Some(transform.cast()?);
+            }
+            let mut mft = Self {
+                activate: found.activate.clone(),
+                codec_api: transform.cast().context("encoder without settings")?,
+                transform,
+                events,
+                provides: false,
+                output_sample: None,
+                input_type: video_type(&MFVideoFormat_NV12, cfg)?,
+            };
+            if let Some(m) = manager {
+                mft.transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, m.as_raw() as usize)
+                    .context("encoder does not take frames in graphics memory")?;
+            }
+            let bits = cfg.bitrate_kbps * 1000;
+            let gop = cfg.keyframe_interval.max(1);
+            mft.set(
+                &CODECAPI_AVEncCommonRateControlMode,
+                (eAVEncCommonRateControlMode_CBR.0 as u32).into(),
+            )?;
+            mft.set(&CODECAPI_AVEncCommonMeanBitRate, bits.into())?;
+            mft.set(&CODECAPI_AVLowLatencyMode, true.into())?;
+            mft.set(&CODECAPI_AVEncMPVGOPSize, gop.into())?;
+            // NVIDIA does not take it, and makes no B-frames anyway
+            let _ = mft.set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0u32.into());
+            let output = video_type(&subtype(codec), cfg)?;
+            output.SetUINT32(&MF_MT_AVG_BITRATE, bits)?;
+            let profile = match codec {
+                Codec::H264 => eAVEncH264VProfile_High.0 as u32,
+                Codec::H265 => eAVEncH265VProfile_Main_420_8.0 as u32,
+            };
+            output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile)?;
+            mft.transform
+                .SetOutputType(0, &output, 0)
+                .context("encoder does not take the output format")?;
+            mft.transform
+                .SetInputType(0, &mft.input_type, 0)
+                .context("encoder does not take NV12")?;
+            let info = mft.transform.GetOutputStreamInfo(0)?;
+            mft.provides = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
+            if !mft.provides {
+                let sample = MFCreateSample()?;
+                let size = info.cbSize.max(crate::media::FRAME_BUFFER as u32);
+                sample.AddBuffer(&MFCreateMemoryBuffer(size)?)?;
+                mft.output_sample = Some(sample);
+            }
+            mft.transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+            mft.transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            Ok(mft)
+        }
+    }
+
+    fn set(&self, key: &GUID, value: VARIANT) -> Result<()> {
+        // SAFETY: plain values
+        unsafe { self.codec_api.SetValue(key, &value) }.context("encoder setting not taken")
+    }
+
+    /// The next frame is to be a keyframe.
+    pub fn force_keyframe(&self) -> Result<()> {
+        self.set(&CODECAPI_AVEncVideoForceKeyFrame, 1u32.into())
+    }
+
+    pub fn input(&self, sample: &IMFSample) -> Result<()> {
+        // SAFETY: plain values
+        unsafe { self.transform.ProcessInput(0, sample, 0) }
+            .context("encoder does not take the frame")
+    }
+
+    /// The next encoded frame, if there is one.
+    pub fn output(&self) -> Result<Option<Output>> {
+        output(
+            &self.transform,
+            self.output_sample.as_ref(),
+            self.events.is_some(),
+        )
+    }
+
+    pub fn transform(&self) -> IMFTransform {
+        self.transform.clone()
+    }
+
+    /// Where the encoder puts its frames, unless it brings its own.
+    pub fn output_sample(&self) -> Option<IMFSample> {
+        self.output_sample.clone()
+    }
+}
+
+/// The next encoded frame of `transform`, if there is one. `sample`: where
+/// to put it, unless the encoder brings its own.
+pub fn output(
+    transform: &IMFTransform,
+    sample: Option<&IMFSample>,
+    asynchronous: bool,
+) -> Result<Option<Output>> {
+    loop {
+        let mut buffer = MFT_OUTPUT_DATA_BUFFER {
+            pSample: ManuallyDrop::new(sample.cloned()),
+            ..Default::default()
+        };
+        let mut status = 0;
+        // SAFETY: the sample and events in `buffer` are released below
+        let (result, sample) = unsafe {
+            let result = transform.ProcessOutput(0, std::slice::from_mut(&mut buffer), &mut status);
+            ManuallyDrop::drop(&mut buffer.pEvents);
+            (result, ManuallyDrop::take(&mut buffer.pSample))
+        };
+        match result {
+            Ok(()) => {
+                let sample = sample.context("encoder gave no frame")?;
+                return Ok(Some(Output { sample }));
+            }
+            Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
+            Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                // SAFETY: plain values
+                unsafe {
+                    let t = transform.GetOutputAvailableType(0, 0)?;
+                    transform.SetOutputType(0, &t, 0)?;
+                }
+                // An asynchronous encoder announces the frame again
+                if asynchronous {
+                    return Ok(None);
+                }
+            }
+            Err(e) => bail!("encoder gives no frame: {e}"),
+        }
+    }
+}
+
+impl Drop for Mft {
+    fn drop(&mut self) {
+        // SAFETY: plain values. Shutting down ends the event queue, too.
+        unsafe {
+            let _ = self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            if let Ok(s) = self.transform.cast::<IMFShutdown>() {
+                let _ = s.Shutdown();
+            }
+            let _ = self.activate.ShutdownObject();
+        }
+    }
+}

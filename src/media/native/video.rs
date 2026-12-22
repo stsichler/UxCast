@@ -1,0 +1,630 @@
+//! Screen capture and H.264/H.265 encoding.
+//!
+//! A thread takes the newest picture at each frame time, in step with the
+//! screen ([`ScreenClock`]), scales it into a frame from the encoder's pool
+//! and hands it over. If the encoder or the network falls behind, raw frames
+//! are dropped, encoded ones never (that would break the stream).
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Error, Result, anyhow, bail};
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Media::MediaFoundation::*;
+use windows::core::Interface;
+
+use super::encoder::{self, Encoder, Found, Mft};
+use super::frames::{Pool, Unit};
+use super::scale::Scaler;
+use super::screen::{Device, Screen, TestPattern};
+use super::{Agile, ComThread, from_mf_time, mf_time};
+use crate::media::FRAME_BUFFER;
+use crate::media::bitstream::Codec;
+use crate::media::screen_clock::ScreenClock;
+use crate::media::video::{FIRST_FRAME_TIMEOUT, VideoConfig, VideoSource};
+
+/// Encoded frames that can wait for the network.
+const ENCODED_QUEUE: u64 = 8;
+
+/// Buffers for encoded frames: the queue, one being filled, and two that the
+/// caller holds.
+const UNIT_BUFFERS: usize = ENCODED_QUEUE as usize + 3;
+
+/// Raw frames the encoder can hold.
+const RAW_FRAMES: u32 = 8;
+
+/// Limit for filling all queues at the start.
+const FILL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Frames dropped while [`Video::fill_queues`] fills the queues.
+const DROPPED_FRAMES: u32 = 3;
+
+/// A way to capture and encode.
+pub struct Attempt {
+    pub codec: Codec,
+    pub encoder: Encoder,
+    /// What it means if it does not work.
+    pub warning: String,
+}
+
+/// What is captured; the capture itself belongs to each [`Video`].
+pub struct Capture;
+
+impl Capture {
+    /// Windows does not end the capture.
+    pub fn closed(&self, _wait: Duration) -> bool {
+        false
+    }
+}
+
+/// The ways to capture and encode, best first.
+pub fn open(cfg: &VideoConfig) -> Result<(Capture, Vec<Attempt>)> {
+    super::init()?;
+    let all = cfg.candidates()?;
+    let mut attempts = Vec::new();
+    for &(codec, encoder) in &all {
+        if encoder::find(encoder, codec)?.is_some() {
+            attempts.push(Attempt {
+                codec,
+                encoder,
+                warning: format!("encoder {} does not work", encoder.name(codec)),
+            });
+        }
+    }
+    if attempts.is_empty() {
+        let names: Vec<_> = all.iter().map(|(c, e)| e.name(*c)).collect();
+        bail!("no video encoder found ({})", names.join(", "));
+    }
+    Ok((Capture, attempts))
+}
+
+/// What the capture thread and the caller share.
+struct Shared {
+    stop: AtomicBool,
+    /// The first error of a thread.
+    failed: Mutex<Option<Error>>,
+    /// Encoded frames waiting for the caller.
+    waiting: AtomicU64,
+    /// Frames the encoder asked for (asynchronous encoders).
+    wanted: AtomicU32,
+    /// Ask the encoder for a keyframe.
+    keyframe: AtomicBool,
+    /// While set, report each dropped raw frame here.
+    overruns: Mutex<Option<SyncSender<()>>>,
+}
+
+impl Shared {
+    fn fail(&self, e: Error) {
+        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        if failed.is_none() && !self.stop.load(Relaxed) {
+            *failed = Some(e);
+        }
+    }
+
+    fn take_error(&self) -> Option<Error> {
+        self.failed.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    fn overrun(&self) {
+        if let Some(tx) = &*self.overruns.lock().unwrap_or_else(|e| e.into_inner()) {
+            let _ = tx.try_send(());
+        }
+    }
+}
+
+/// A running capture with encoder.
+pub struct Video {
+    units: Option<Receiver<Unit>>,
+    shared: Arc<Shared>,
+    capture: Option<JoinHandle<()>>,
+    /// The keyframe found by [`Self::fill_queues`].
+    first: Option<Unit>,
+}
+
+impl Video {
+    pub fn start(cfg: &VideoConfig, attempt: &Attempt) -> Result<Self> {
+        super::init()?;
+        let found = encoder::find(attempt.encoder, attempt.codec)?.context("encoder is gone")?;
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            failed: Mutex::new(None),
+            waiting: AtomicU64::new(0),
+            wanted: AtomicU32::new(0),
+            keyframe: AtomicBool::new(false),
+            overruns: Mutex::new(None),
+        });
+        let (units_tx, units) = sync_channel(ENCODED_QUEUE as usize);
+        let (ready_tx, ready) = sync_channel(1);
+        let (cfg, codec, found) = (cfg.clone(), attempt.codec, Agile(found));
+        let s = shared.clone();
+        let capture = std::thread::Builder::new()
+            .name("uxcast-video".into())
+            .spawn(move || {
+                let found = found;
+                // dropped after the session
+                let com = ComThread::join();
+                let session = com
+                    .as_ref()
+                    .map_err(|e| anyhow!("{e}"))
+                    .and_then(|_| Session::start(&cfg, codec, &found.0, &s, units_tx));
+                let mut session = match session {
+                    Ok(session) => {
+                        let _ = ready_tx.send(Ok(()));
+                        session
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+                if let Err(e) = session.run(&cfg) {
+                    s.fail(e);
+                }
+            })?;
+        let video = Self {
+            units: Some(units),
+            shared,
+            capture: Some(capture),
+            first: None,
+        };
+        ready
+            .recv()
+            .unwrap_or_else(|_| Err(anyhow!("capture thread ended")))?;
+        Ok(video)
+    }
+
+    /// Next encoded frame as a byte stream, or `None` after `timeout`.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<Unit>> {
+        if let Some(unit) = self.first.take() {
+            return Ok(Some(unit));
+        }
+        let units = self.units.as_ref().context("stopped")?;
+        match units.recv_timeout(timeout) {
+            Ok(unit) => {
+                self.shared.waiting.fetch_sub(1, Relaxed);
+                Ok(Some(unit))
+            }
+            Err(RecvTimeoutError::Timeout) => match self.shared.take_error() {
+                Some(e) => Err(e),
+                None => Ok(None),
+            },
+            Err(RecvTimeoutError::Disconnected) => Err(self
+                .shared
+                .take_error()
+                .unwrap_or_else(|| anyhow!("capture ended"))),
+        }
+    }
+
+    /// Let all queues fill up once, as if the network stalled. Then all
+    /// buffers exist, also those of encoder and graphics driver, and memory
+    /// use stays the same from now on. Starts over with a new keyframe.
+    pub fn fill_queues(&mut self) -> Result<()> {
+        let (tx, overruns) = sync_channel(DROPPED_FRAMES as usize);
+        *self
+            .shared
+            .overruns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        let end = Instant::now() + FILL_TIMEOUT;
+        for _ in 0..DROPPED_FRAMES {
+            let left = end.saturating_duration_since(Instant::now());
+            if overruns.recv_timeout(left).is_err() {
+                break;
+            }
+        }
+        *self
+            .shared
+            .overruns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        while self.next(Duration::ZERO)?.is_some() {}
+        let mut next = || {
+            let unit = self.next(FIRST_FRAME_TIMEOUT)?;
+            unit.context("no video frame within 5 s")
+        };
+        // Skip what was captured before the dropped frames: no gap later on
+        let drained = crate::clock::now();
+        while next()?.time < drained {}
+        // A keyframe captured after asking for it is ours
+        let asked = crate::clock::now();
+        self.shared.keyframe.store(true, Relaxed);
+        let mut next = || {
+            let unit = self.next(FIRST_FRAME_TIMEOUT)?;
+            unit.context("no video frame within 5 s")
+        };
+        let until = Instant::now() + FILL_TIMEOUT;
+        loop {
+            let unit = next()?;
+            if unit.keyframe && (unit.time >= asked || Instant::now() > until) {
+                self.first = Some(unit);
+                return Ok(());
+            }
+        }
+    }
+}
+
+impl Drop for Video {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Relaxed);
+        // ends a wait for room in the queue
+        self.first = None;
+        self.units = None;
+        if let Some(t) = self.capture.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// What is captured.
+enum Source {
+    Screen(Screen),
+    Test(TestPattern),
+}
+
+impl Source {
+    fn picture(&self) -> &ID3D11Texture2D {
+        match self {
+            Source::Screen(s) => s.picture(),
+            Source::Test(t) => t.picture(),
+        }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Source::Screen(s) => s.size(),
+            Source::Test(t) => t.size(),
+        }
+    }
+
+    /// Take the newest picture; whether the size changed.
+    fn update(&mut self, device: &Device) -> Result<bool> {
+        match self {
+            Source::Screen(s) => s.update(device, 0),
+            Source::Test(t) => {
+                t.update(device);
+                Ok(false)
+            }
+        }
+    }
+}
+
+/// Frames for the encoder through system memory: for an encoder on another
+/// adapter, or in software.
+struct ViaMemory {
+    /// Scaled frame in graphics memory.
+    frame: ID3D11Texture2D,
+    staging: ID3D11Texture2D,
+}
+
+/// Everything of a running capture; lives on the capture thread.
+struct Session {
+    device: Device,
+    source: Source,
+    scaler: Scaler,
+    mft: Mft,
+    /// Frames for the encoder, reused when it lets go of them.
+    frames: IMFVideoSampleAllocatorEx,
+    memory: Option<ViaMemory>,
+    shared: Arc<Shared>,
+    /// Buffers and queue for encoded frames, if this thread passes them on
+    /// (synchronous encoders); else the event thread has them.
+    output: Option<(Pool, SyncSender<Unit>)>,
+    events: Option<JoinHandle<()>>,
+    clock: ScreenClock,
+}
+
+impl Session {
+    fn start(
+        cfg: &VideoConfig,
+        codec: Codec,
+        found: &Found,
+        shared: &Arc<Shared>,
+        units: SyncSender<Unit>,
+    ) -> Result<Self> {
+        let output = (cfg.width, cfg.height);
+        let (device, source) = match cfg.source {
+            VideoSource::Screen => {
+                let (d, s) = Screen::open()?;
+                (d, Source::Screen(s))
+            }
+            VideoSource::Test => {
+                let (d, t) = TestPattern::open(output)?;
+                (d, Source::Test(t))
+            }
+        };
+        let scaler = new_scaler(&device, &source, cfg)?;
+        // SAFETY: valid pointers; the allocator is ours
+        let (manager, frames) = unsafe {
+            let (mut token, mut manager) = (0, None);
+            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+            let manager = manager.context("no device manager")?;
+            manager.ResetDevice(&device.device, token)?;
+            let mut p = std::ptr::null_mut();
+            MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocatorEx::IID, &mut p)?;
+            (manager, IMFVideoSampleAllocatorEx::from_raw(p))
+        };
+        // In graphics memory if the encoder is on the screen's adapter
+        let same = found.adapter.is_none_or(|a| a == device.adapter);
+        let mut mft = None;
+        if same && found.adapter.is_some() {
+            mft = Mft::start(found, codec, cfg, Some(&manager)).ok();
+        }
+        let gpu = mft.is_some();
+        let mft = match mft {
+            Some(m) => m,
+            None => Mft::start(found, codec, cfg, None)?,
+        };
+        let memory = if gpu {
+            None
+        } else {
+            let mut desc = D3D11_TEXTURE2D_DESC {
+                Width: cfg.width,
+                Height: cfg.height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                ..Default::default()
+            };
+            let frame = device.texture(&desc)?;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let staging = device.texture(&desc)?;
+            Some(ViaMemory { frame, staging })
+        };
+        // SAFETY: plain values
+        unsafe {
+            if gpu {
+                frames.SetDirectXManager(&manager)?;
+            }
+            let mut attributes = None;
+            MFCreateAttributes(&mut attributes, 1)?;
+            let attributes = attributes.context("no attributes")?;
+            let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_VIDEO_ENCODER.0;
+            attributes.SetUINT32(&MF_SA_D3D11_BINDFLAGS, bind as u32)?;
+            frames
+                .InitializeSampleAllocatorEx(
+                    RAW_FRAMES,
+                    RAW_FRAMES,
+                    &attributes,
+                    &encoder::video_type(&MFVideoFormat_NV12, cfg)?,
+                )
+                .context("cannot allocate frames for the encoder")?;
+        }
+        let mut session = Self {
+            device,
+            source,
+            scaler,
+            mft,
+            frames,
+            memory,
+            shared: shared.clone(),
+            output: Some((Pool::new(UNIT_BUFFERS, FRAME_BUFFER), units)),
+            events: None,
+            clock: ScreenClock::new().context("Windows too old: no precise timers")?,
+        };
+        if let Some(events) = session.mft.events.clone() {
+            let (pool, units) = session.output.take().context("no queue")?;
+            let mft = &session.mft;
+            let mft = Agile((mft.transform(), events, mft.output_sample()));
+            let shared = shared.clone();
+            let thread = std::thread::Builder::new()
+                .name("uxcast-encoder".into())
+                .spawn(move || {
+                    // dropped after the encoder
+                    let _com = ComThread::join();
+                    let mft = mft;
+                    let (transform, events, sample) = &mft.0;
+                    let sample = sample.as_ref();
+                    if let Err(e) = handle_events(transform, sample, events, &pool, &shared, &units)
+                    {
+                        shared.fail(e);
+                    }
+                })?;
+            session.events = Some(thread);
+        }
+        Ok(session)
+    }
+
+    /// Capture until asked to stop.
+    fn run(&mut self, cfg: &VideoConfig) -> Result<()> {
+        let period = Duration::from_secs(1) / cfg.fps.max(1);
+        let mut due = crate::clock::now();
+        while !self.shared.stop.load(Relaxed) {
+            due += period;
+            let now = crate::clock::now();
+            if now > due + period {
+                // fell behind, e.g. the network held us up
+                due = now;
+            }
+            self.clock.wait_until(due);
+            let time = crate::clock::now();
+            if self.source.update(&self.device)? {
+                self.scaler = new_scaler(&self.device, &self.source, cfg)?;
+            }
+            if !self.encoder_ready() {
+                self.shared.overrun();
+                continue;
+            }
+            // SAFETY: plain values
+            let Ok(sample) = (unsafe { self.frames.AllocateSample() }) else {
+                // the encoder holds all frames
+                self.shared.overrun();
+                continue;
+            };
+            self.fill(&sample)?;
+            // SAFETY: plain values
+            unsafe {
+                sample.SetSampleTime(mf_time(time))?;
+                sample.SetSampleDuration(mf_time(period))?;
+            }
+            if self.shared.keyframe.swap(false, Relaxed) {
+                self.mft.force_keyframe()?;
+            }
+            if self.mft.events.is_some() {
+                self.shared.wanted.fetch_sub(1, Relaxed);
+            }
+            self.mft.input(&sample)?;
+            if let Some((pool, units)) = &self.output {
+                while let Some(out) = self.mft.output()? {
+                    let unit = out.read(|data, t, key| pool.unit(data, from_mf_time(t), key))?;
+                    let Some(unit) = unit else { return Ok(()) };
+                    self.shared.waiting.fetch_add(1, Relaxed);
+                    if units.send(unit).is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the encoder takes a frame now: it asked for one, and there is
+    /// room for the result.
+    fn encoder_ready(&self) -> bool {
+        let asked = self.mft.events.is_none() || self.shared.wanted.load(Relaxed) > 0;
+        asked && self.shared.waiting.load(Relaxed) < ENCODED_QUEUE
+    }
+
+    /// Scale the newest picture into `sample`.
+    fn fill(&mut self, sample: &IMFSample) -> Result<()> {
+        // SAFETY: valid pointers; the copy stays within the buffers
+        unsafe {
+            let buffer = sample.GetBufferByIndex(0)?;
+            let Some(memory) = &self.memory else {
+                let dxgi: IMFDXGIBuffer = buffer.cast()?;
+                let mut texture = std::ptr::null_mut();
+                dxgi.GetResource(&ID3D11Texture2D::IID, &mut texture)?;
+                let texture = ID3D11Texture2D::from_raw(texture);
+                return self.scaler.blit(&texture, dxgi.GetSubresourceIndex()?);
+            };
+            self.scaler.blit(&memory.frame, 0)?;
+            let c = &self.device.context;
+            c.CopyResource(&memory.staging, &memory.frame);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            c.Map(&memory.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let copied = copy_nv12(&buffer, &mapped, self.scaler_size());
+            c.Unmap(&memory.staging, 0);
+            copied
+        }
+    }
+
+    fn scaler_size(&self) -> (u32, u32) {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        if let Some(m) = &self.memory {
+            // SAFETY: valid pointer
+            unsafe { m.frame.GetDesc(&mut desc) };
+        }
+        (desc.Width, desc.Height)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // ends the event thread's wait for events
+        // SAFETY: plain values
+        unsafe {
+            if let Ok(s) = self.mft.transform().cast::<IMFShutdown>() {
+                let _ = s.Shutdown();
+            }
+        }
+        if let Some(t) = self.events.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn new_scaler(device: &Device, source: &Source, cfg: &VideoConfig) -> Result<Scaler> {
+    Scaler::new(
+        &device.device,
+        &device.context,
+        source.picture(),
+        source.size(),
+        (cfg.width, cfg.height),
+        cfg.zoom,
+        cfg.fps,
+    )
+}
+
+/// Copy an NV12 frame of `size` from mapped graphics memory into `buffer`.
+///
+/// # Safety
+/// `mapped` must be a mapped NV12 texture of `size`.
+unsafe fn copy_nv12(
+    buffer: &IMFMediaBuffer,
+    mapped: &D3D11_MAPPED_SUBRESOURCE,
+    size: (u32, u32),
+) -> Result<()> {
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    // SAFETY: both sides hold h * 3 / 2 rows of w bytes at their pitch
+    unsafe {
+        let copy = |to: *mut u8, pitch: isize| {
+            for row in 0..h * 3 / 2 {
+                let from = mapped
+                    .pData
+                    .cast::<u8>()
+                    .add(row * mapped.RowPitch as usize);
+                std::ptr::copy_nonoverlapping(from, to.offset(row as isize * pitch), w);
+            }
+        };
+        if let Ok(buffer2d) = buffer.cast::<IMF2DBuffer>() {
+            let (mut to, mut pitch) = (std::ptr::null_mut(), 0);
+            buffer2d.Lock2D(&mut to, &mut pitch)?;
+            copy(to, pitch as isize);
+            buffer2d.Unlock2D()?;
+            buffer.SetCurrentLength(buffer2d.GetContiguousLength()?)?;
+        } else {
+            let mut to = std::ptr::null_mut();
+            buffer.Lock(&mut to, None, None)?;
+            copy(to, w as isize);
+            buffer.Unlock()?;
+            buffer.SetCurrentLength((w * h * 3 / 2) as u32)?;
+        }
+    }
+    Ok(())
+}
+
+/// Serve an asynchronous encoder: count the frames it asks for, pass on what
+/// it encoded. `sample`: where it puts them, unless it brings its own.
+fn handle_events(
+    transform: &IMFTransform,
+    sample: Option<&IMFSample>,
+    events: &IMFMediaEventGenerator,
+    pool: &Pool,
+    shared: &Shared,
+    units: &SyncSender<Unit>,
+) -> Result<()> {
+    loop {
+        // SAFETY: plain values; fails once the encoder is shut down
+        let event = match unsafe { events.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) } {
+            Ok(e) => e,
+            Err(_) if shared.stop.load(Relaxed) => return Ok(()),
+            Err(e) => return Err(e).context("encoder failed"),
+        };
+        // SAFETY: plain value
+        let kind = MF_EVENT_TYPE(unsafe { event.GetType()? } as i32);
+        if kind == METransformNeedInput {
+            shared.wanted.fetch_add(1, Relaxed);
+        } else if kind == METransformHaveOutput {
+            let Some(out) = encoder::output(transform, sample, true)? else {
+                continue;
+            };
+            let unit = out.read(|data, t, key| pool.unit(data, from_mf_time(t), key))?;
+            let Some(unit) = unit else { return Ok(()) };
+            shared.waiting.fetch_add(1, Relaxed);
+            if units.send(unit).is_err() {
+                return Ok(());
+            }
+        }
+    }
+}

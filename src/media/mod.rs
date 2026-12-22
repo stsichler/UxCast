@@ -2,8 +2,8 @@
 //!
 //! What all ways to capture and encode have in common is here: settings,
 //! choice of the encoder, and bringing the data into the form that AirPlay
-//! needs. The rest is in a `backend`, for now GStreamer ([`gst`]). A backend
-//! offers:
+//! needs. The rest is in a `backend`: GStreamer (`gst`, feature `gstreamer`),
+//! or on Windows without it Windows' own means (`native`). A backend offers:
 //!
 //! - `init`, and `Encoder`: the encoders to choose from;
 //! - `open`: the ways (`Attempt`) to capture and encode the screen
@@ -17,13 +17,24 @@
 pub mod alac;
 mod audio;
 pub mod bitstream;
+#[cfg(feature = "gstreamer")]
 mod gst;
 mod h264;
+#[cfg(all(windows, not(feature = "gstreamer")))]
+mod native;
+#[cfg(windows)]
+mod screen_clock;
 mod video;
 
+#[cfg(feature = "gstreamer")]
 use gst as backend;
-#[cfg(test)]
+#[cfg(all(test, feature = "gstreamer"))]
 use gst::missing;
+#[cfg(all(windows, not(feature = "gstreamer")))]
+use native as backend;
+
+#[cfg(not(any(windows, feature = "gstreamer")))]
+compile_error!("this system needs the feature `gstreamer`");
 
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
 pub use backend::{Encoder, init};

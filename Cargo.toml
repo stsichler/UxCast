@@ -11,10 +11,14 @@ keywords = ["airplay", "screencast", "mirroring", "uxplay", "wayland"]
 categories = ["command-line-utilities", "multimedia::video"]
 
 [features]
+default = ["gstreamer"]
+# Capture and encode with GStreamer. Required on Linux. Without it, Windows
+# uses its own means (Desktop Duplication, Media Foundation, WASAPI).
+gstreamer = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video", "dep:gstreamer-allocators"]
 # Windows: also use x264 and OpenH264 if GStreamer has them. Releases leave
 # them out (patents); Windows brings its own software encoder. Always on for
 # Linux, where they come from the distribution.
-software-encoders = []
+software-encoders = ["gstreamer"]
 
 [dependencies]
 aes = "0.9"
@@ -24,9 +28,9 @@ clap = { version = "4.5", features = ["derive", "wrap_help"] }
 ctr = "0.10"
 ed25519-dalek = "3"
 getrandom = "0.4"
-gstreamer = "0.24"
-gstreamer-app = "0.24"
-gstreamer-video = "0.24"
+gstreamer = { version = "0.24", optional = true }
+gstreamer-app = { version = "0.24", optional = true }
+gstreamer-video = { version = "0.24", optional = true }
 num-bigint = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -36,13 +40,27 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = { version = "0.3", default-features = false }
-gstreamer-allocators = { version = "0.24", features = ["v1_16"] }
+gstreamer-allocators = { version = "0.24", features = ["v1_16"], optional = true }
 libc = "0.2"
 wayland-client = "0.31"
 x11rb = { version = "0.13", features = ["randr"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(windows)'.dependencies]
+# COM interfaces for capture and encoding without GStreamer
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

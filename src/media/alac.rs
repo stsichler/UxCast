@@ -376,6 +376,7 @@ mod tests {
     /// The receiver decodes with FFmpeg's ALAC decoder (avdec_alac): frames
     /// must decode to exactly the input samples.
     #[test]
+    #[cfg(feature = "gstreamer")]
     fn ffmpeg_decodes_frames() {
         use gstreamer as gst;
         use gstreamer::prelude::*;
