@@ -110,17 +110,18 @@ impl Scaler {
             let space = |bits| D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: bits };
             c.VideoProcessorSetStreamColorSpace(&processor, 0, &space(0));
             c.VideoProcessorSetOutputColorSpace(&processor, &space(1 << 2 | 1 << 4));
+            // Bars: black of 16-235. As RGB, it became 0 instead of 16.
             let black = D3D11_VIDEO_COLOR {
                 Anonymous: D3D11_VIDEO_COLOR_0 {
-                    RGBA: D3D11_VIDEO_COLOR_RGBA {
-                        R: 0.0,
-                        G: 0.0,
-                        B: 0.0,
+                    YCbCr: D3D11_VIDEO_COLOR_YCbCrA {
+                        Y: 16.0 / 255.0,
+                        Cb: 128.0 / 255.0,
+                        Cr: 128.0 / 255.0,
                         A: 1.0,
                     },
                 },
             };
-            c.VideoProcessorSetOutputBackgroundColor(&processor, false, &black);
+            c.VideoProcessorSetOutputBackgroundColor(&processor, true, &black);
             let mut view = None;
             video.CreateVideoProcessorInputView(
                 input,
