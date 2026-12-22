@@ -794,21 +794,7 @@ mod tests {
     #[test]
     #[ignore = "takes a minute"]
     fn stopping_again_and_again() {
-        let name = std::env::var("STOP_ENCODER").unwrap_or("nvenc-h265".into());
-        let (encoder, codec) = name.split_once('-').expect("ENCODER-CODEC");
-        let attempt = Attempt {
-            encoder: <Encoder as clap::ValueEnum>::from_str(encoder, true).unwrap(),
-            codec: if codec == "h264" {
-                Codec::H264
-            } else {
-                Codec::H265
-            },
-            warning: String::new(),
-        };
-        let cfg = VideoConfig {
-            source: VideoSource::Screen,
-            ..Default::default()
-        };
+        let (attempt, cfg) = (attempt_from_env(), screen_cfg());
         let end = Instant::now() + Duration::from_secs(50);
         let (mut rounds, mut slowest) = (0, Duration::ZERO);
         while Instant::now() < end {
@@ -825,6 +811,55 @@ mod tests {
             println!("round {rounds}, slowest stop {slowest:?}");
         }
         assert!(slowest < STOP_TIMEOUT / 2, "{slowest:?}");
+    }
+
+    /// Shows when frames are missing, e.g. while the screen is locked:
+    /// `STOP_ENCODER=qsv-h265 GAPS_SECONDS=40 uxcast-….exe --ignored --nocapture gaps`
+    #[test]
+    #[ignore = "for measurements"]
+    fn gaps() {
+        let seconds = std::env::var("GAPS_SECONDS").map_or(10, |s| s.parse().unwrap());
+        let mut video = Video::start(&screen_cfg(), &attempt_from_env()).unwrap();
+        let start = crate::clock::now();
+        let (mut last, mut frames, mut missing) = (start, 0, 0);
+        let mut second = 0;
+        while last < start + Duration::from_secs(seconds) {
+            let unit = video.next(Duration::from_secs(5)).unwrap().unwrap();
+            let done = crate::clock::now();
+            let gap = unit.time.saturating_sub(last);
+            if gap > Duration::from_millis(50) && frames > 0 {
+                missing += 1;
+            }
+            (last, frames) = (unit.time, frames + 1);
+            let now = (last.saturating_sub(start)).as_secs();
+            if now > second {
+                let latency = done.saturating_sub(unit.time);
+                println!("{second:3} s: {frames} frames, {missing} gaps, latency {latency:?}");
+                (second, frames, missing) = (now, 0, 0);
+            }
+        }
+    }
+
+    /// The encoder in `STOP_ENCODER`, e.g. `nvenc-h265`.
+    fn attempt_from_env() -> Attempt {
+        let name = std::env::var("STOP_ENCODER").unwrap_or("nvenc-h265".into());
+        let (encoder, codec) = name.split_once('-').expect("ENCODER-CODEC");
+        Attempt {
+            encoder: <Encoder as clap::ValueEnum>::from_str(encoder, true).unwrap(),
+            codec: if codec == "h264" {
+                Codec::H264
+            } else {
+                Codec::H265
+            },
+            warning: String::new(),
+        }
+    }
+
+    fn screen_cfg() -> VideoConfig {
+        VideoConfig {
+            source: VideoSource::Screen,
+            ..Default::default()
+        }
     }
 
     /// While the network stalls, only raw frames are dropped; ending the
