@@ -116,13 +116,17 @@ impl Shared {
     }
 }
 
-/// ALSA card, device and subdevice of the default output, from GStreamer's
-/// device monitor (PipeWire and PulseAudio list them).
+/// ALSA card, device and subdevice of the default output, as PulseAudio (or
+/// PipeWire in its place) lists it. Not with GStreamer's device monitor: it
+/// prefers PipeWire's device provider, which can crash when stopped soon
+/// after the start (PipeWire 1.6).
 fn alsa_device() -> Option<(u32, u32, u32)> {
-    let monitor = gst::DeviceMonitor::new();
-    monitor.add_filter(Some("Audio/Sink"), None);
-    monitor.start().ok()?;
-    let found = monitor.devices().into_iter().find_map(|device| {
+    let provider = gst::DeviceProviderFactory::by_name("pulsedeviceprovider")?;
+    provider.start().ok()?;
+    let found = provider.devices().into_iter().find_map(|device| {
+        if device.device_class() != "Audio/Sink" {
+            return None;
+        }
         let p = device.properties()?;
         if !p.get::<bool>("is-default").unwrap_or(false) {
             return None;
@@ -134,7 +138,7 @@ fn alsa_device() -> Option<(u32, u32, u32)> {
             number("alsa.subdevice").unwrap_or(0),
         ))
     });
-    monitor.stop();
+    provider.stop();
     found
 }
 
