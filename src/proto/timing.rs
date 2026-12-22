@@ -47,13 +47,15 @@ impl TimingServer {
                             }
                         }
                         // Windows reports an earlier reply's "port
-                        // unreachable" as ConnectionReset
+                        // unreachable" as ConnectionReset; a signal (e.g.
+                        // SIGSTOP/SIGCONT) interrupts the wait
                         Err(e)
                             if matches!(
                                 e.kind(),
                                 ErrorKind::WouldBlock
                                     | ErrorKind::TimedOut
                                     | ErrorKind::ConnectionReset
+                                    | ErrorKind::Interrupted
                             ) => {}
                         Err(e) => {
                             eprintln!("timing port: {e}");

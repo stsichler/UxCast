@@ -19,9 +19,12 @@ use super::{answer_allocation, element_exists};
 use crate::os::is_wayland_session;
 use portal::ScreenCast;
 
-/// Pipeline source for what the default output plays.
-pub const SYSTEM_AUDIO: &str =
-    "pulsesrc device=@DEFAULT_MONITOR@ buffer-time=100000 latency-time=10000";
+/// Pipeline source for what the default output plays. Timestamps from the
+/// clock on arrival: with the default (`slave-method=skew`) they stay
+/// `buffer-time` too late after the capture was held up once, and the sound
+/// with them.
+pub const SYSTEM_AUDIO: &str = "pulsesrc device=@DEFAULT_MONITOR@ buffer-time=100000 \
+     latency-time=10000 slave-method=re-timestamp";
 
 /// Name of the element that brings raw frames from shared to graphics memory.
 const UPLOAD: &str = "upload";
