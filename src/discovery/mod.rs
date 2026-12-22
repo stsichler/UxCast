@@ -48,7 +48,7 @@ pub struct Receiver {
 }
 
 /// Fields parsed from one service's TXT record.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TxtInfo {
     pub device_id: Option<String>,
     pub model: Option<String>,
@@ -127,7 +127,7 @@ pub fn parse_raop_txt(instance: &str, txt: &HashMap<String, String>) -> TxtInfo 
     }
 }
 
-/// One announced service, as `browse` returns it.
+/// One announced service, as `browse` reports it.
 struct Service {
     /// [`AIRPLAY_SERVICE`] or [`RAOP_SERVICE`].
     kind: &'static str,
@@ -139,6 +139,7 @@ struct Service {
 }
 
 /// One service with its TXT record parsed, before merging.
+#[derive(Clone)]
 struct Found {
     service: &'static str,
     instance: String,
@@ -206,19 +207,33 @@ fn merge(found: Vec<Found>) -> Vec<Receiver> {
 
 /// Browse the LAN for `timeout` and return all receivers found.
 pub fn scan(timeout: Duration) -> Result<Vec<Receiver>> {
-    let found = browse(timeout)?.into_iter().map(|s| Found {
-        txt: if s.kind == AIRPLAY_SERVICE {
-            parse_airplay_txt(&s.txt)
-        } else {
-            parse_raop_txt(&s.instance, &s.txt)
-        },
-        service: s.kind,
-        instance: s.instance,
-        host: s.host,
-        port: s.port,
-        addresses: s.addresses,
-    });
-    Ok(merge(found.collect()))
+    scan_until(timeout, |_| false)
+}
+
+/// Like [`scan`], but end as soon as the receivers found so far are `enough`.
+pub fn scan_until(
+    timeout: Duration,
+    enough: impl Fn(&[Receiver]) -> bool,
+) -> Result<Vec<Receiver>> {
+    let mut found = Vec::new();
+    let mut receivers = Vec::new();
+    browse(timeout, |s| {
+        found.push(Found {
+            txt: if s.kind == AIRPLAY_SERVICE {
+                parse_airplay_txt(&s.txt)
+            } else {
+                parse_raop_txt(&s.instance, &s.txt)
+            },
+            service: s.kind,
+            instance: s.instance,
+            host: s.host,
+            port: s.port,
+            addresses: s.addresses,
+        });
+        receivers = merge(found.clone());
+        enough(&receivers)
+    })?;
+    Ok(receivers)
 }
 
 #[cfg(test)]

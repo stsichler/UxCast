@@ -27,16 +27,21 @@ type Item = (i32, i32, String, String, String, u32);
 #[rustfmt::skip]
 type Resolved = (i32, i32, String, String, String, String, i32, String, u16, Vec<Vec<u8>>, u32);
 
-pub fn browse(timeout: Duration) -> Result<Vec<Service>> {
+/// Report services to `found` until it returns true, at most for `timeout`.
+pub fn browse(timeout: Duration, found: impl FnMut(Service) -> bool) -> Result<()> {
     let deadline = Instant::now() + timeout;
     let bus = Connection::system().context("no D-Bus system bus, which leads to Avahi")?;
-    let found = search(&bus, deadline);
+    let result = search(&bus, deadline, found);
     // Ends our queries, and the thread that reads the signals
     let _ = bus.close();
-    found
+    result
 }
 
-fn search(bus: &Connection, deadline: Instant) -> Result<Vec<Service>> {
+fn search(
+    bus: &Connection,
+    deadline: Instant,
+    mut found: impl FnMut(Service) -> bool,
+) -> Result<()> {
     // Listen first: Avahi reports at once what it knows already
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(AVAHI)?;
     let mut signals = MessageIterator::for_match_rule(rule.build(), bus, None)?;
@@ -61,7 +66,6 @@ fn search(bus: &Connection, deadline: Instant) -> Result<Vec<Service>> {
         server = reply.header().sender().map(|s| s.to_owned());
     }
 
-    let mut found = Vec::new();
     while let Ok(signal) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         let header = signal.header();
         // Others on the bus can send us signals, too
@@ -86,12 +90,15 @@ fn search(bus: &Connection, deadline: Instant) -> Result<Vec<Service>> {
             }
             // (`Failure` of a resolver: no such address, or gone)
             (Some("ServiceResolver"), "Found") => {
-                found.extend(service(signal.body().deserialize()?));
+                let service = service(signal.body().deserialize()?);
+                if service.is_some_and(&mut found) {
+                    break;
+                }
             }
             _ => {}
         }
     }
-    Ok(found)
+    Ok(())
 }
 
 /// Avahi's name for a service: `_airplay._tcp.local.` → `_airplay._tcp`.

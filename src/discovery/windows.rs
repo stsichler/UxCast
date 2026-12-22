@@ -34,18 +34,21 @@ impl Drop for Running {
     }
 }
 
-pub fn browse(timeout: Duration) -> Result<Vec<Service>> {
+/// Report services to `found` until it returns true, at most for `timeout`.
+pub fn browse(timeout: Duration, mut found: impl FnMut(Service) -> bool) -> Result<()> {
     let deadline = Instant::now() + timeout;
-    let (found, services) = channel();
+    let (tx, services) = channel();
     let _running = [
-        start(AIRPLAY_SERVICE, found.clone())?,
-        start(RAOP_SERVICE, found)?,
+        start(AIRPLAY_SERVICE, tx.clone())?,
+        start(RAOP_SERVICE, tx)?,
     ];
-    let next = || {
-        let left = deadline.saturating_duration_since(Instant::now());
-        services.recv_timeout(left).ok()
-    };
-    Ok(std::iter::from_fn(next).collect())
+    let left = || deadline.saturating_duration_since(Instant::now());
+    while let Ok(service) = services.recv_timeout(left()) {
+        if found(service) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn start(kind: &'static str, found: Sender<Service>) -> Result<Running> {

@@ -22,13 +22,15 @@ pub fn resolve(spec: Option<&str>) -> Result<Target> {
             features: None,
         });
     }
-    let found = discovery::scan(SCAN_TIME)?;
+    let found = discovery::scan_until(SCAN_TIME, |found| {
+        spec.is_some_and(|name| found.iter().any(|r| is_named(r, name) && is_complete(r)))
+    })?;
     let usable: Vec<&Receiver> = found.iter().filter(|r| r.open).collect();
     let chosen = match spec {
         Some(name) => {
             let r = found
                 .iter()
-                .find(|r| r.name.eq_ignore_ascii_case(name))
+                .find(|r| is_named(r, name))
                 .with_context(|| format!("receiver {name:?} not found"))?;
             if !r.open {
                 bail!("receiver {name:?} does not accept uxcast (UxPlay needs option -open)");
@@ -45,6 +47,16 @@ pub fn resolve(spec: Option<&str>) -> Result<Target> {
         },
     };
     target(chosen)
+}
+
+fn is_named(r: &Receiver, name: &str) -> bool {
+    r.name.eq_ignore_ascii_case(name)
+}
+
+/// Whether all is known that [`target`] needs. The services and addresses of a
+/// receiver are found one by one.
+fn is_complete(r: &Receiver) -> bool {
+    r.open && r.airplay_port.is_some() && r.addresses.iter().any(|a| a.is_ipv4())
 }
 
 fn target(r: &Receiver) -> Result<Target> {
@@ -98,4 +110,25 @@ pub fn run(spec: Option<&str>, hold: f64, accept_new: bool) -> Result<()> {
     session.teardown()?;
     println!("torn down; receiver asked for our time {timing} times");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_receiver_is_complete_with_airplay_and_ipv4() {
+        let mut r = Receiver {
+            raop_port: Some(7000),
+            addresses: vec!["fe80::1".parse().unwrap()],
+            ..Default::default()
+        };
+        assert!(!is_complete(&r));
+        (r.open, r.airplay_port) = (true, Some(7000));
+        assert!(!is_complete(&r));
+        r.addresses.push("192.0.2.40".parse().unwrap());
+        assert!(is_complete(&r));
+        r.open = false;
+        assert!(!is_complete(&r));
+    }
 }
