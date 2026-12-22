@@ -350,6 +350,19 @@ impl Mft {
             .context("encoder does not take the frame")
     }
 
+    /// No more input: an asynchronous encoder finishes what it has and then
+    /// sends `METransformDrainComplete`.
+    pub fn drain(&self) -> Result<()> {
+        // SAFETY: plain values
+        unsafe {
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
+        }
+        Ok(())
+    }
+
     pub fn transform(&self) -> IMFTransform {
         self.transform.clone()
     }

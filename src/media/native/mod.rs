@@ -68,14 +68,12 @@ impl Drop for ComThread {
     }
 }
 
-/// Wait for the end of a thread, at most for `limit`. One that hangs goes on
-/// without us.
-fn join_within(thread: JoinHandle<()>, limit: Duration) {
+/// Wait for the end of a thread, at most for `limit`; whether it ended. One
+/// that hangs goes on without us.
+fn join_within(thread: &JoinHandle<()>, limit: Duration) -> bool {
     // SAFETY: the handle is valid as long as `thread`
     let ended = unsafe { WaitForSingleObject(thread.as_raw_handle(), limit.as_millis() as u32) };
-    if ended == WAIT_OBJECT_0 {
-        let _ = thread.join();
-    }
+    ended == WAIT_OBJECT_0
 }
 
 /// Media Foundation time (100 ns units) of a time of [`crate::clock::now`].

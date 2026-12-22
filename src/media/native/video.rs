@@ -295,7 +295,7 @@ impl Drop for Video {
         self.first = None;
         self.units = None;
         if let Some(t) = self.capture.take() {
-            join_within(t, STOP_TIMEOUT);
+            join_within(&t, STOP_TIMEOUT);
         }
     }
 }
@@ -593,6 +593,16 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        let Some(events) = self.events.take() else {
+            return;
+        };
+        // Threads of the encoder may still work on frames; shutting it down
+        // now would crash them (seen with NVIDIA). The event thread ends
+        // when they are done.
+        self.shared.stop.store(true, Relaxed);
+        if self.mft.drain().is_ok() && join_within(&events, STOP_TIMEOUT / 2) {
+            return;
+        }
         // ends the event thread's wait for events
         // SAFETY: plain values
         unsafe {
@@ -600,9 +610,7 @@ impl Drop for Session {
                 let _ = s.Shutdown();
             }
         }
-        if let Some(t) = self.events.take() {
-            join_within(t, STOP_TIMEOUT / 2);
-        }
+        join_within(&events, STOP_TIMEOUT / 4);
     }
 }
 
@@ -656,8 +664,8 @@ unsafe fn copy_nv12(
     Ok(())
 }
 
-/// Serve an asynchronous encoder: count the frames it asks for, pass on what
-/// it encoded.
+/// Serve an asynchronous encoder until it is drained: count the frames it
+/// asks for, pass on what it encoded.
 fn handle_events(
     events: &IMFMediaEventGenerator,
     output: &mut Output,
@@ -676,7 +684,15 @@ fn handle_events(
         let kind = MF_EVENT_TYPE(unsafe { event.GetType()? } as i32);
         if kind == METransformNeedInput {
             shared.ask();
-        } else if kind == METransformHaveOutput && output.pass_on(shared)?.is_none() {
+        } else if kind == METransformHaveOutput {
+            // Once stopped, take the rest out all the same: the encoder
+            // is to become idle (see `Session::drop`)
+            if shared.stop.load(Relaxed) {
+                output.outlet.next(|_, _, _| ())?;
+            } else {
+                output.pass_on(shared)?;
+            }
+        } else if kind == METransformDrainComplete {
             return Ok(());
         }
     }
@@ -769,6 +785,46 @@ mod tests {
     #[test]
     fn software() {
         check(Encoder::Software, Codec::H264);
+    }
+
+    /// Encoders have threads of their own, which must be done before the
+    /// encoder goes: else the process crashes now and then. Hence many
+    /// rounds, each ending at another moment. Run it alone:
+    /// `STOP_ENCODER=nvenc-h265 uxcast-….exe --ignored stopping`
+    #[test]
+    #[ignore = "takes a minute"]
+    fn stopping_again_and_again() {
+        let name = std::env::var("STOP_ENCODER").unwrap_or("nvenc-h265".into());
+        let (encoder, codec) = name.split_once('-').expect("ENCODER-CODEC");
+        let attempt = Attempt {
+            encoder: <Encoder as clap::ValueEnum>::from_str(encoder, true).unwrap(),
+            codec: if codec == "h264" {
+                Codec::H264
+            } else {
+                Codec::H265
+            },
+            warning: String::new(),
+        };
+        let cfg = VideoConfig {
+            source: VideoSource::Screen,
+            ..Default::default()
+        };
+        let end = Instant::now() + Duration::from_secs(50);
+        let (mut rounds, mut slowest) = (0, Duration::ZERO);
+        while Instant::now() < end {
+            let mut video = Video::start(&cfg, &attempt).unwrap();
+            for _ in 0..5 + rounds % 7 {
+                let unit = video.next(Duration::from_secs(2)).unwrap();
+                assert!(unit.is_some(), "frame within 2 s");
+            }
+            std::thread::sleep(Duration::from_millis(rounds * 3 % 34));
+            let start = Instant::now();
+            drop(video);
+            slowest = slowest.max(start.elapsed());
+            rounds += 1;
+            println!("round {rounds}, slowest stop {slowest:?}");
+        }
+        assert!(slowest < STOP_TIMEOUT / 2, "{slowest:?}");
     }
 
     /// While the network stalls, only raw frames are dropped; ending the
