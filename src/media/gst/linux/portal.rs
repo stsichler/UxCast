@@ -63,7 +63,9 @@ impl ScreenCast {
         let limit = !rates.is_empty() && rates.iter().all(|&hz| pace::fits(hz, fps));
         let memory = if gpu { "(memory:DMABuf)" } else { "" };
         format!(
-            "pipewiresrc fd={} path={} do-timestamp=true max-buffers={BUFFERS} \
+            // The compositor's time of each frame (do-timestamp=false), not
+            // its arrival: frames that waited are stamped late otherwise
+            "pipewiresrc fd={} path={} do-timestamp=false max-buffers={BUFFERS} \
              ! video/x-raw{memory} ! uxcastpace fps={fps} limit={limit}",
             self.fd.as_raw_fd(),
             self.node,

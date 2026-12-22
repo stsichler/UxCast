@@ -2,6 +2,9 @@
 //! through graphics memory for hardware encoders.
 
 mod clock;
+mod speaker;
+
+pub use speaker::OutputDelay;
 
 use anyhow::Result;
 use gstreamer as gst;
@@ -10,8 +13,12 @@ use gstreamer::prelude::*;
 use super::element_exists;
 use super::video::{Encoder, Route, VideoConfig, VideoSource, crop_and_borders};
 
-/// Pipeline source for what the default output plays.
-pub const SYSTEM_AUDIO: &str = "wasapi2src loopback=true low-latency=true";
+/// Pipeline source for what the default output plays. Timestamps from the
+/// clock on arrival, as on Linux: with the default (`slave-method=skew`),
+/// `pulsesrc` stamps too late for good once the capture was held up, and
+/// `wasapi2src` shares that code.
+pub const SYSTEM_AUDIO: &str =
+    "wasapi2src loopback=true low-latency=true slave-method=re-timestamp";
 
 /// Caps feature of frames in graphics memory.
 const D3D11_MEMORY: &str = "(memory:D3D11Memory)";

@@ -5,8 +5,11 @@ mod memdup;
 mod outputs;
 mod portal;
 mod shared_pool;
+mod speaker;
 mod va_buffers;
 mod x11;
+
+pub use speaker::OutputDelay;
 
 use anyhow::{Context, Result};
 use gstreamer as gst;

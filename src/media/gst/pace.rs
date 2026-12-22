@@ -141,8 +141,15 @@ struct State {
     wake: Option<i64>,
     /// Timestamp of the last frame handed on.
     last: i64,
+    /// A frame came with a time far off (reported once).
+    implausible: bool,
     stop: bool,
 }
+
+/// Frames older than this on arrival (ns) have a time from another clock.
+const MAX_AGE: i64 = 500_000_000;
+/// Nor can they come from the future, give or take this (ns).
+const MAX_AHEAD: i64 = 1_000_000;
 
 mod imp {
     use super::*;
@@ -181,7 +188,20 @@ mod imp {
         fn chain(&self, mut buffer: gst::Buffer) -> Result<gst::FlowSuccess, gst::FlowError> {
             let mut s = lock(&self.state);
             let now = self.now().unwrap_or(s.last);
-            let time = buffer.pts().map_or(now, |t| t.nseconds() as i64);
+            let mut time = buffer.pts().map_or(now, |t| t.nseconds() as i64);
+            // The compositor's time; its arrival if that is not plausible
+            // (another clock)
+            if s.pick.is_some() && !(now - MAX_AGE..=now + MAX_AHEAD).contains(&time) {
+                if !s.implausible {
+                    s.implausible = true;
+                    let ms = (now - time) / 1_000_000;
+                    eprintln!("warning: frame time {ms} ms off, using the arrival instead");
+                }
+                time = now;
+                buffer
+                    .make_mut()
+                    .set_pts(gst::ClockTime::from_nseconds(now as u64));
+            }
             if let Some(pick) = &mut s.pick {
                 if pick.arrive(time) {
                     (s.held, s.wake) = (None, None);
@@ -551,6 +571,7 @@ impl State {
             held: None,
             wake: None,
             last: 0,
+            implausible: false,
             stop: false,
         }
     }
@@ -718,8 +739,9 @@ mod tests {
         .unwrap();
         let src = p.pipeline.by_name("src").unwrap();
         let src = src.downcast::<gstreamer_app::AppSrc>().unwrap();
-        let start = p.pipeline.current_running_time().unwrap_or_default();
-        let times = [0, 5].map(|ms| start + gst::ClockTime::from_mseconds(ms));
+        // Not from the future: such times count as another clock's
+        let now = p.pipeline.current_running_time().unwrap_or_default();
+        let times = [now.saturating_sub(gst::ClockTime::from_mseconds(5)), now];
         for time in times {
             let mut buffer = gst::Buffer::with_size(1).unwrap();
             buffer.make_mut().set_pts(time);

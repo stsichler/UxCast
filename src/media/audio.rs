@@ -33,7 +33,9 @@ pub struct AudioFrame {
     pub samples: Samples,
     /// Index of the first sample since the stream started (for RTP timestamps).
     pub position: u64,
-    /// Capture time of the first sample (see [`crate::clock::now`]).
+    /// When the first sample is heard on this computer (see
+    /// [`crate::clock::now`]): captured, plus the delay of the output. Players
+    /// show the picture in step with that.
     pub time: Duration,
 }
 
@@ -82,7 +84,7 @@ impl AudioStream {
         let frame = AudioFrame {
             samples,
             position: self.position,
-            time: self.pending_time,
+            time: self.pending_time + self.source.output_delay(),
         };
         self.position += FRAME_SAMPLES as u64;
         self.pending_time += samples_duration(FRAME_SAMPLES);
