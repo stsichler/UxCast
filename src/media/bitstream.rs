@@ -36,6 +36,14 @@ impl Codec {
         }
     }
 
+    /// NAL unit type of the SPS.
+    fn sps(self) -> u8 {
+        match self {
+            Codec::H264 => h264::SPS,
+            Codec::H265 => 33,
+        }
+    }
+
     /// NAL unit type from the first header byte.
     pub fn nal_type(self, first: u8) -> u8 {
         match self {
@@ -92,7 +100,29 @@ impl ParameterSets {
     }
 }
 
-/// The last SPS and its fixed version (see [`h264`]): encoders repeat the
+/// The SPS as receivers need it; `None` if it is fine as is.
+fn fix_sps(codec: Codec, sps: &[u8]) -> Result<Option<Vec<u8>>> {
+    let fixed = match codec {
+        Codec::H264 => h264::fix_sps(sps)?,
+        Codec::H265 => None,
+    };
+    // Encoders of Media Foundation often keep quiet about the colours. An SPS
+    // that we do not understand is better than none.
+    #[cfg(not(feature = "gstreamer"))]
+    {
+        let sps = fixed.as_deref().unwrap_or(sps);
+        let described = match codec {
+            Codec::H264 => h264::describe_colours(sps),
+            Codec::H265 => super::h265::describe_colours(sps),
+        };
+        if let Ok(Some(described)) = described {
+            return Ok(Some(described));
+        }
+    }
+    Ok(fixed)
+}
+
+/// The last SPS and its fixed version (see [`fix_sps`]): encoders repeat the
 /// same one before every keyframe.
 #[derive(Default)]
 pub struct SpsCache {
@@ -102,9 +132,9 @@ pub struct SpsCache {
 
 impl SpsCache {
     /// The fixed SPS; `None` if it is fine as is.
-    fn fix(&mut self, sps: &[u8]) -> Result<Option<&[u8]>> {
+    fn fix(&mut self, codec: Codec, sps: &[u8]) -> Result<Option<&[u8]>> {
         if self.original != sps {
-            self.fixed = h264::fix_sps(sps)?;
+            self.fixed = fix_sps(codec, sps)?;
             self.original = sps.to_vec();
         }
         Ok(self.fixed.as_deref())
@@ -157,9 +187,10 @@ pub fn clean_au(codec: Codec, au: &[u8], sps: &mut SpsCache, out: &mut Vec<u8>) 
         bail!("encoded frame does not begin with a start code");
     }
     for nal in annex_b_units(au).filter(|n| !n.is_empty()) {
-        let fixed = match codec {
-            Codec::H264 if codec.nal_type(nal[0]) == h264::SPS => sps.fix(nal)?,
-            _ => None,
+        let fixed = if codec.nal_type(nal[0]) == codec.sps() {
+            sps.fix(codec, nal)?
+        } else {
+            None
         };
         if codec.nal_type(nal[0]) != codec.aud() {
             push_nal(out, fixed.unwrap_or(nal));
@@ -425,7 +456,7 @@ pub mod tests {
                 .unwrap()
             })
             .collect();
-        let fixed = h264::fix_sps(&sps).unwrap().unwrap();
+        let fixed = fix_sps(Codec::H264, &sps).unwrap().unwrap();
         (sps, fixed)
     }
 

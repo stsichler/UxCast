@@ -20,6 +20,8 @@ pub mod bitstream;
 #[cfg(feature = "gstreamer")]
 mod gst;
 mod h264;
+#[cfg(any(test, not(feature = "gstreamer")))]
+mod h265;
 #[cfg(all(windows, not(feature = "gstreamer")))]
 mod native;
 #[cfg(windows)]

@@ -65,6 +65,36 @@ pub fn fix_sps(nal: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(Some(out))
 }
 
+/// The SPS NAL unit with the colours described as BT.709, 16-235; `None` if
+/// it describes colours already, or has no VUI (see [`fix_sps`]).
+#[cfg(any(test, not(feature = "gstreamer")))]
+pub fn describe_colours(nal: &[u8]) -> Result<Option<Vec<u8>>> {
+    let rbsp = unescape(nal.get(1..).context("empty SPS")?);
+    let Some(flag) = layout(&rbsp)?.signal_flag else {
+        return Ok(None);
+    };
+    let mut r = Bits {
+        data: &rbsp,
+        pos: flag,
+    };
+    let mut w = BitWriter::default();
+    w.copy(&rbsp, 0..flag);
+    if !w.video_signal_type(&mut r)? {
+        return Ok(None);
+    }
+    w.copy(&rbsp, r.pos..end(&rbsp));
+    let mut out = vec![nal[0]];
+    escape(&w.data, &mut out);
+    Ok(Some(out))
+}
+
+/// Position after the last bit that is set, the stop bit.
+#[cfg(any(test, not(feature = "gstreamer")))]
+pub fn end(rbsp: &[u8]) -> usize {
+    let last = rbsp.iter().rposition(|&b| b != 0);
+    last.map_or(0, |i| i * 8 + 8 - rbsp[i].trailing_zeros() as usize)
+}
+
 /// `chroma_format_idc`, `bit_depth_luma_minus8` and `bit_depth_chroma_minus8`.
 pub fn format(sps: &[u8]) -> Result<[u8; 3]> {
     let rbsp = unescape(sps.get(1..).context("empty SPS")?);
@@ -78,6 +108,9 @@ struct Layout {
     max_num_ref_frames: u64,
     /// `vui_parameters_present_flag`
     vui_flag: usize,
+    /// `video_signal_type_present_flag`; `None` without VUI
+    #[cfg_attr(all(not(test), feature = "gstreamer"), expect(dead_code))]
+    signal_flag: Option<usize>,
     /// `pic_struct_present_flag`; `None` without VUI
     pic_struct_flag: Option<usize>,
 }
@@ -138,6 +171,7 @@ fn layout(rbsp: &[u8]) -> Result<Layout> {
             format,
             max_num_ref_frames,
             vui_flag,
+            signal_flag: None,
             pic_struct_flag: None,
         });
     }
@@ -147,6 +181,7 @@ fn layout(rbsp: &[u8]) -> Result<Layout> {
     if r.u(1)? == 1 {
         r.u(1)?; // overscan_appropriate_flag
     }
+    let signal_flag = r.pos;
     if r.u(1)? == 1 {
         r.u(4)?; // video_format, video_full_range_flag
         if r.u(1)? == 1 {
@@ -177,19 +212,45 @@ fn layout(rbsp: &[u8]) -> Result<Layout> {
         format,
         max_num_ref_frames,
         vui_flag,
+        signal_flag: Some(signal_flag),
         pic_struct_flag: Some(r.pos),
     })
 }
 
 /// Writes bits; the last byte is padded with zeros.
 #[derive(Default)]
-struct BitWriter {
-    data: Vec<u8>,
+pub struct BitWriter {
+    pub data: Vec<u8>,
     len: usize,
 }
 
 impl BitWriter {
-    fn bit(&mut self, bit: bool) {
+    /// VUI fields `video_signal_type_present_flag` up to `matrix_coeffs`, the
+    /// same in H.264 and H.265: BT.709, 16-235 unless `old` states the range.
+    /// Reads the `old` ones; returns false and writes nothing if they
+    /// describe the colours already.
+    #[cfg(any(test, not(feature = "gstreamer")))]
+    pub fn video_signal_type(&mut self, old: &mut Bits) -> Result<bool> {
+        let present = old.u(1)? == 1;
+        // Format (5: not specified) and full range; Intel writes only these
+        let format = if present { old.u(4)? } else { 0b1010 };
+        if present && old.u(1)? == 1 {
+            return Ok(false);
+        }
+        self.bit(true);
+        for i in (0..4).rev() {
+            self.bit(format >> i & 1 == 1);
+        }
+        self.bit(true); // colour_description_present_flag
+        for _ in 0..3 {
+            for i in 0..8 {
+                self.bit(i == 7); // primaries, transfer, matrix: 1
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn bit(&mut self, bit: bool) {
         if self.len % 8 == 0 {
             self.data.push(0);
         }
@@ -210,7 +271,7 @@ impl BitWriter {
     }
 
     /// Append a range of bits of `data`.
-    fn copy(&mut self, data: &[u8], bits: std::ops::Range<usize>) {
+    pub fn copy(&mut self, data: &[u8], bits: std::ops::Range<usize>) {
         for i in bits {
             self.bit(data[i / 8] & (0x80 >> (i % 8)) != 0);
         }
@@ -296,7 +357,7 @@ pub fn unescape(data: &[u8]) -> Vec<u8> {
 }
 
 /// Insert emulation prevention bytes.
-fn escape(rbsp: &[u8], out: &mut Vec<u8>) {
+pub fn escape(rbsp: &[u8], out: &mut Vec<u8>) {
     let mut zeros = 0;
     for &b in rbsp {
         if zeros >= 2 && b <= 3 {
@@ -394,6 +455,45 @@ mod tests {
         assert_eq!(differing, [pos], "only the flag changes");
         assert_eq!(fixed[0], sps[0]);
         assert_eq!(fix_sps(&fixed).unwrap(), None);
+    }
+
+    /// Encoders of Media Foundation: Intel, Windows.
+    #[test]
+    fn describes_colours() {
+        // Intel states the range, but no colours: 6 bits become 30. Windows
+        // states nothing: 1 bit becomes 30.
+        for (sps, old, format) in [
+            (
+                "27640028ac2b403c0113f2e02810000003001000000303ce840016e300005b8d9bdef81b438654",
+                6,
+                0b100001,
+            ),
+            (
+                "67640028ac2b403c0113f2e022000003000200000300781b41108d40",
+                1,
+                0b110101,
+            ),
+        ] {
+            let sps = hex(sps);
+            let fixed = fix_sps(&sps).unwrap().unwrap_or(sps);
+            let described = describe_colours(&fixed).unwrap().expect("no colours");
+            let (before, after) = (unescape(&fixed[1..]), unescape(&described[1..]));
+            let flag = layout(&before).unwrap().signal_flag.unwrap();
+            let mut r = Bits {
+                data: &after,
+                pos: flag,
+            };
+            assert_eq!(r.u(6).unwrap(), format);
+            assert_eq!(r.u(24).unwrap(), 0x010101);
+            // everything else stays
+            let added = 30 - old;
+            assert_eq!(end(&after), end(&before) + added);
+            let bit = |d: &[u8], i: usize| d[i / 8] >> (7 - i % 8) & 1;
+            assert!((0..flag).all(|i| bit(&before, i) == bit(&after, i)));
+            assert!((flag + old..end(&before)).all(|i| bit(&before, i) == bit(&after, i + added)));
+            assert_eq!(restriction(&described), restriction(&fixed));
+            assert_eq!(describe_colours(&described).unwrap(), None);
+        }
     }
 
     #[test]
