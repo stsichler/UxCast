@@ -262,22 +262,31 @@ impl Screen {
     /// Take the newest picture, waiting up to `wait_ms` for one. Returns
     /// whether the screen changed its size (then `picture` is a new texture).
     pub fn update(&mut self, device: &Device, wait_ms: u32) -> Result<bool> {
-        let Some(duplication) = &self.duplication else {
+        if self.duplication.is_none() {
             return self.reopen(device);
-        };
+        }
+        match self.acquire(device, wait_ms) {
+            // Other desktop (lock screen, UAC), new mode, full-screen game;
+            // any call to the duplication may be the one to report it
+            Err(e) if access_lost(&e) => {
+                self.duplication = None;
+                self.reopen(device)
+            }
+            result => result.context("cannot capture the screen").map(|()| false),
+        }
+    }
+
+    /// Take the newest picture from the duplication.
+    fn acquire(&mut self, device: &Device, wait_ms: u32) -> Result<()> {
+        let duplication = self.duplication.as_ref().context("no capture")?;
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
         // SAFETY: valid pointers; the frame is released right after copying
         unsafe {
             match duplication.AcquireNextFrame(wait_ms, &mut info, &mut resource) {
                 Ok(()) => {}
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
-                // Other desktop (lock screen, UAC), new mode, full-screen game
-                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
-                    self.duplication = None;
-                    return self.reopen(device);
-                }
-                Err(e) => return Err(e).context("cannot capture the screen"),
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(()),
+                Err(e) => return Err(e.into()),
             }
             let mut changed = self.cursor.update(device, duplication, &info)?;
             if let Some(r) = resource.filter(|_| info.LastPresentTime != 0) {
@@ -290,7 +299,7 @@ impl Screen {
                 self.pictures.draw(device, &self.cursor);
             }
         }
-        Ok(false)
+        Ok(())
     }
 
     /// Capture again after losing access; keeps the last picture while that
@@ -310,6 +319,12 @@ impl Screen {
         self.size = size;
         Ok(true)
     }
+}
+
+/// Whether Windows took the screen away; capturing again may work.
+fn access_lost(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<windows::core::Error>()
+        .is_some_and(|e| e.code() == DXGI_ERROR_ACCESS_LOST)
 }
 
 fn duplicate(output: &IDXGIOutput1, device: &Device) -> Result<IDXGIOutputDuplication> {
