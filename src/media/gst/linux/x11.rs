@@ -4,9 +4,9 @@
 //! whole fraction of it, each frame shows the next picture; at any other rate
 //! the two drift, and movement stutters now and then.
 //!
-//! Not for a frame at every refresh, where many frames would show an old
-//! picture: that is for `uxcastx11src` (see `x11src.rs`), if the X server has
-//! what it needs.
+//! This is for rates that do not fit the screen, and X servers without what
+//! `uxcastx11src` (see `x11src.rs`) needs. That one follows the refreshes
+//! themselves.
 
 use anyhow::Result;
 use gstreamer as gst;
@@ -47,18 +47,16 @@ pub fn frame_rate(fps: u32) -> gst::Fraction {
     rate_for(&refresh_rates().unwrap_or_default(), fps)
 }
 
-/// Whether `fps` wanted frames per second are one at every refresh.
-pub fn every_refresh(fps: u32) -> bool {
+/// Refreshes per frame for `fps` wanted frames per second, if a whole number
+/// of them fits on all screens.
+pub fn refreshes_per_frame(fps: u32) -> Option<u32> {
     every_for(&refresh_rates().unwrap_or_default(), fps)
 }
 
-fn every_for(rates: &[f64], fps: u32) -> bool {
-    let Some(&hz) = rates.first() else {
-        return false;
-    };
-    rates.iter().all(|r| (r - hz).abs() <= hz / 1e4)
-        && pace::fits(hz, fps)
-        && (hz / f64::from(fps)).round() < 2.0
+fn every_for(rates: &[f64], fps: u32) -> Option<u32> {
+    let &hz = rates.first()?;
+    let same = rates.iter().all(|r| (r - hz).abs() <= hz / 1e4);
+    (same && pace::fits(hz, fps)).then(|| (hz / f64::from(fps)).round().max(1.0) as u32)
 }
 
 fn rate_for(rates: &[f64], fps: u32) -> gst::Fraction {
@@ -95,12 +93,12 @@ mod tests {
     }
 
     #[test]
-    fn every_refresh_if_it_fits() {
-        assert!(every_for(&[59.95], 60));
-        assert!(every_for(&[59.95, 59.95], 60));
-        assert!(!every_for(&[59.95], 30));
-        assert!(!every_for(&[144.0], 60));
-        assert!(!every_for(&[59.95, 75.0], 60));
-        assert!(!every_for(&[], 60));
+    fn each_nth_refresh_if_it_fits() {
+        assert_eq!(every_for(&[59.95], 60), Some(1));
+        assert_eq!(every_for(&[59.95, 59.95], 30), Some(2));
+        assert_eq!(every_for(&[144.0], 48), Some(3));
+        assert_eq!(every_for(&[144.0], 60), None);
+        assert_eq!(every_for(&[59.95, 75.0], 30), None);
+        assert_eq!(every_for(&[], 30), None);
     }
 }

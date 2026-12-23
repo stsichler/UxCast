@@ -68,15 +68,18 @@ impl Screen {
     /// Pipeline source with frames in system memory.
     pub fn source(&self, fps: u32) -> String {
         match self {
-            Self::X11 if x11::every_refresh(fps) => match x11src::unusable() {
-                None => format!("uxcastx11src fps={fps}"),
-                Some(why) => {
-                    static ONCE: std::sync::Once = std::sync::Once::new();
-                    ONCE.call_once(|| eprintln!("warning: {why}; the picture can stutter"));
-                    x11_source(x11::frame_rate(fps))
+            Self::X11 => {
+                let every = x11::refreshes_per_frame(fps);
+                match every.map(|n| (n, x11src::unusable())) {
+                    Some((n, None)) => return format!("uxcastx11src fps={fps} every={n}"),
+                    Some((_, Some(why))) => {
+                        static ONCE: std::sync::Once = std::sync::Once::new();
+                        ONCE.call_once(|| eprintln!("warning: {why}; the picture can stutter"));
+                    }
+                    None => {}
                 }
-            },
-            Self::X11 => x11_source(x11::frame_rate(fps)),
+                x11_source(x11::frame_rate(fps))
+            }
             Self::Wayland(cast) => cast.source(fps, false),
         }
     }

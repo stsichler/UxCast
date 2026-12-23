@@ -1,4 +1,4 @@
-//! Element `uxcastx11src`: the X11 screen at every refresh, in step with it.
+//! Element `uxcastx11src`: the X11 screen at every n-th refresh, in step with it.
 //!
 //! Every copy locks the X server (`XGrabServer`), or it could show parts of
 //! two pictures. On NVIDIA a locked copy ends only at the next refresh. The
@@ -13,8 +13,9 @@
 //!   the elements after it are done with them;
 //! - draws the mouse pointer, which the server leaves out.
 //!
-//! Only for a frame at every refresh. For every second one, `ximagesrc` is
-//! even, and this element is not.
+//! It copies at every refresh, even if only each n-th frame is wanted: with
+//! fewer locks the compositor draws now early, now late, and the frames show
+//! uneven steps.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -45,7 +46,11 @@ pub fn register() -> Result<(), glib::BoolError> {
 
 /// Why the element cannot capture this X server's screen, if it cannot.
 pub fn unusable() -> Option<String> {
-    Screen::open().err().map(|e| format!("{e:#}"))
+    match Screen::open() {
+        Ok(screen) if screen.present => None,
+        Ok(_) => Some("the X server does not report refreshes".into()),
+        Err(e) => Some(format!("{e:#}")),
+    }
 }
 
 /// Frames in the queue after this element, in conversion, and the one being
@@ -114,6 +119,21 @@ impl Screen {
             height: geometry.height,
             present,
         })
+    }
+}
+
+impl Screen {
+    /// Copy the picture to `seg`, with the server locked.
+    fn copy(&self, seg: shm::Seg) -> Result<()> {
+        let z_pixmap = ImageFormat::Z_PIXMAP.into();
+        let (w, h) = (self.width, self.height);
+        // All three requests at once: the lock lasts no longer than the copy
+        self.x.grab_server()?;
+        let copy = (self.x).shm_get_image(self.root, 0, 0, w, h, !0, z_pixmap, seg, 0)?;
+        self.x.ungrab_server()?;
+        copy.reply()
+            .context("cannot copy the screen (has its size changed?)")?;
+        Ok(())
     }
 }
 
@@ -240,8 +260,11 @@ struct Grabber {
     screen: Screen,
     /// The fixed buffers with their memory in the X server.
     frames: Vec<(shm::Seg, gst::Buffer)>,
-    /// Number of the last refresh reported.
+    /// Refreshes per frame.
+    every: u64,
+    /// Number of the last refresh reported, and of the last one passed on.
     msc: Option<u64>,
+    taken: Option<u64>,
     /// Number of the last refresh asked to be reported.
     asked: u64,
     /// Wanted time from frame to frame (ns).
@@ -258,7 +281,7 @@ struct Grabber {
 }
 
 impl Grabber {
-    fn new(fps: u32) -> Result<Self> {
+    fn new(fps: u32, every: u32) -> Result<Self> {
         let screen = Screen::open()?;
         let x = &screen.x;
         let len = usize::from(screen.width) * usize::from(screen.height) * 4;
@@ -285,7 +308,9 @@ impl Grabber {
         Ok(Self {
             screen,
             frames,
+            every: every.max(1).into(),
             msc: None,
+            taken: None,
             asked: 0,
             interval,
             last: 0,
@@ -368,10 +393,18 @@ impl Grabber {
                     }
                     time = now;
                 }
-                let copy = time + self.interval * WAIT / 100;
+                let copy = time + self.interval / self.every * WAIT / 100;
                 if wait_for(None, wake, copy.saturating_sub(now))? {
                     return Ok(None); // `next` sees it, too
                 }
+                // By number: their arrival varies by a few ms
+                let since = self.taken.map(|taken| e.msc.saturating_sub(taken));
+                if since.is_some_and(|n| n < self.every) {
+                    self.skip()?;
+                    return Ok(None);
+                }
+                // Keep the beat when one was lost
+                self.taken = Some(e.msc - since.map_or(0, |n| n % self.every));
                 return self.grab(time, clock);
             }
             Event::XfixesCursorNotify(_) => self.cursor.changed = true,
@@ -385,6 +418,14 @@ impl Grabber {
         Ok(None)
     }
 
+    /// Copy the screen for nothing, only for the rhythm of the compositor.
+    fn skip(&mut self) -> Result<()> {
+        match self.frames.iter().find(|(_, b)| unused(b)) {
+            Some((seg, _)) => self.screen.copy(*seg),
+            None => Ok(()),
+        }
+    }
+
     /// Copy the screen, refreshed at `time`; `None` if all buffers are in use.
     fn grab(&mut self, time: u64, clock: impl Fn() -> u64) -> Result<Option<gst::Buffer>> {
         let before = std::mem::replace(&mut self.last, time);
@@ -396,17 +437,11 @@ impl Grabber {
             return Ok(None);
         };
         let s = &self.screen;
-        let z_pixmap = ImageFormat::Z_PIXMAP.into();
-        // All three requests at once: the lock lasts no longer than the copy
-        s.x.grab_server()?;
-        let copy =
-            s.x.shm_get_image(s.root, 0, 0, s.width, s.height, !0, z_pixmap, *seg, 0)?;
-        s.x.ungrab_server()?;
-        copy.reply()
-            .context("cannot copy the screen (has its size changed?)")?;
+        s.copy(*seg)?;
         // If the server waited for the next refresh, that is what it copied
-        let time = if clock().saturating_sub(time) > self.interval * 3 / 4 {
-            time + self.interval
+        let refresh = self.interval / self.every;
+        let time = if clock().saturating_sub(time) > refresh * 3 / 4 {
+            time + refresh
         } else {
             time
         };
@@ -477,12 +512,20 @@ mod imp {
 
     pub struct X11Src {
         fps: Mutex<u32>,
+        every: Mutex<u32>,
         grabber: Mutex<Option<Grabber>>,
         /// Signalled to end waiting (eventfd).
         wake: OwnedFd,
     }
 
     impl X11Src {
+        fn setting(&self, spec: &glib::ParamSpec) -> &Mutex<u32> {
+            match spec.name() {
+                "every" => &self.every,
+                _ => &self.fps,
+            }
+        }
+
         fn clock_time(&self) -> u64 {
             let clock = self
                 .obj()
@@ -509,6 +552,7 @@ mod imp {
             assert!(fd >= 0, "no eventfd: {}", io::Error::last_os_error());
             Self {
                 fps: Mutex::new(30),
+                every: Mutex::new(1),
                 grabber: Mutex::new(None),
                 // SAFETY: a new descriptor that nobody else owns
                 wake: unsafe { OwnedFd::from_raw_fd(fd) },
@@ -518,21 +562,23 @@ mod imp {
 
     impl ObjectImpl for X11Src {
         fn properties() -> &'static [glib::ParamSpec] {
-            static PROPERTIES: LazyLock<[glib::ParamSpec; 1]> = LazyLock::new(|| {
-                [glib::ParamSpecUInt::builder("fps")
-                    .minimum(1)
-                    .default_value(30)
-                    .build()]
+            static PROPERTIES: LazyLock<[glib::ParamSpec; 2]> = LazyLock::new(|| {
+                [("fps", 30), ("every", 1)].map(|(name, default)| {
+                    glib::ParamSpecUInt::builder(name)
+                        .minimum(1)
+                        .default_value(default)
+                        .build()
+                })
             });
             &*PROPERTIES
         }
 
-        fn set_property(&self, _id: usize, value: &glib::Value, _spec: &glib::ParamSpec) {
-            *lock(&self.fps) = value.get().expect("checked by GLib");
+        fn set_property(&self, _id: usize, value: &glib::Value, spec: &glib::ParamSpec) {
+            *lock(self.setting(spec)) = value.get().expect("checked by GLib");
         }
 
-        fn property(&self, _id: usize, _spec: &glib::ParamSpec) -> glib::Value {
-            lock(&self.fps).to_value()
+        fn property(&self, _id: usize, spec: &glib::ParamSpec) -> glib::Value {
+            lock(self.setting(spec)).to_value()
         }
 
         fn constructed(&self) {
@@ -577,7 +623,7 @@ mod imp {
 
     impl BaseSrcImpl for X11Src {
         fn start(&self) -> Result<(), gst::ErrorMessage> {
-            let grabber = Grabber::new(*lock(&self.fps)).map_err(|e| {
+            let grabber = Grabber::new(*lock(&self.fps), *lock(&self.every)).map_err(|e| {
                 gst::error_msg!(gst::ResourceError::OpenRead, ["X11 screen: {e:#}"])
             })?;
             *lock(&self.grabber) = Some(grabber);
