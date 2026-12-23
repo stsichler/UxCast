@@ -28,6 +28,17 @@ pub fn refresh_period() -> Option<Duration> {
     (result >= 0 && nanos > 0).then(|| Duration::from_nanos(nanos))
 }
 
+/// Time from frame to frame that shows a whole number of the screen's pictures
+/// each, if `fps` allows that, give or take 2 %: 29.975 per second at 59.95 Hz.
+/// At any other rate the two drift, and movement stutters now and then.
+#[cfg(any(test, not(feature = "gstreamer")))]
+pub fn in_step(refresh: Duration, fps: u32) -> Option<Duration> {
+    let wanted = Duration::from_secs(1) / fps.max(1);
+    let refreshes = wanted.div_duration_f64(refresh).round().max(1.0) as u32;
+    let step = refresh * refreshes;
+    (step.abs_diff(wanted) * 50 <= wanted).then_some(step)
+}
+
 /// How long after its time to give up on a timer.
 const OVERDUE: Duration = Duration::from_secs(1);
 
@@ -115,5 +126,50 @@ impl ScreenClock {
             due.checked_sub(crate::clock::now())
                 .filter(|t| !t.is_zero())
         });
+    }
+
+    /// Wait for the screen's picture closest to `due`. Returns `due`, moved a
+    /// little towards that picture: in the long run it follows the screen, but
+    /// not each late wake-up. For times that are [`in_step`].
+    #[cfg(not(feature = "gstreamer"))]
+    pub fn wait_in_step(&mut self, due: Duration, refresh: Duration) -> Duration {
+        let left = || due.saturating_sub(crate::clock::now());
+        // Not more often than pictures fit in, see `wait`
+        let most = left().div_duration_f32(refresh) as u32 + 2;
+        for _ in 0..most {
+            // SAFETY: no arguments
+            if left() < refresh / 2 || unsafe { DwmFlush() } < 0 {
+                break;
+            }
+        }
+        if left() >= refresh / 2 {
+            // no pictures to wait for
+            self.timer.wait(left());
+            return due;
+        }
+        let now = crate::clock::now();
+        match now.checked_sub(due) {
+            Some(late) => due + late / 8,
+            None => due - (due - now) / 8,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_in_step_with_the_screen() {
+        let step = |hz: f64, fps| {
+            let refresh = Duration::from_secs_f64(1.0 / hz);
+            in_step(refresh, fps).map(|t| (t.div_duration_f64(refresh)).round() as u32)
+        };
+        assert_eq!(step(59.95, 30), Some(2));
+        assert_eq!(step(59.95, 60), Some(1));
+        assert_eq!(step(143.9, 24), Some(6));
+        assert_eq!(step(144.0, 30), None);
+        assert_eq!(step(59.95, 25), None);
+        assert_eq!(step(30.0, 60), None);
     }
 }

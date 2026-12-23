@@ -24,7 +24,7 @@ use super::screen::{Device, Screen, TestPattern};
 use super::{Agile, ComThread, from_mf_time, join_within, mf_time};
 use crate::media::FRAME_BUFFER;
 use crate::media::bitstream::Codec;
-use crate::media::screen_clock::ScreenClock;
+use crate::media::screen_clock::{self, ScreenClock};
 use crate::media::video::{FIRST_FRAME_TIMEOUT, VideoConfig, VideoSource};
 
 /// Encoded frames that can wait for the network.
@@ -507,17 +507,25 @@ impl Session {
 
     /// Capture until asked to stop.
     fn run(&mut self, cfg: &VideoConfig) -> Result<()> {
-        let period = Duration::from_secs(1) / cfg.fps.max(1);
         let mut due = crate::clock::now();
         while !self.shared.stop.load(Relaxed) {
+            // looked up each time: the screen may change its mode
+            let refresh = screen_clock::refresh_period();
+            let step = refresh.and_then(|r| Some((r, screen_clock::in_step(r, cfg.fps)?)));
+            let period = step.map_or(Duration::from_secs(1) / cfg.fps.max(1), |(_, step)| step);
             due += period;
             let now = crate::clock::now();
             if now > due + period {
                 // fell behind, e.g. the network held us up
                 due = now;
             }
-            self.clock.wait_until(due);
-            let time = crate::clock::now();
+            let time = if let Some((refresh, _)) = step {
+                due = self.clock.wait_in_step(due, refresh);
+                due
+            } else {
+                self.clock.wait_until(due);
+                crate::clock::now()
+            };
             if self.source.update(&self.device)? {
                 self.scaler = new_scaler(&self.device, &self.source, cfg)?;
             }
