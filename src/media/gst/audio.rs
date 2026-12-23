@@ -33,6 +33,7 @@ pub struct Audio {
 
 impl Audio {
     pub fn start(cfg: &AudioConfig) -> Result<Self> {
+        super::init()?; // the thread for the delay needs it
         let delay = match cfg.source {
             AudioSource::Monitor => OutputDelay::of_default_output(),
             AudioSource::Test => OutputDelay::none(),
