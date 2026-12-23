@@ -24,10 +24,14 @@ streaming (Ctrl+C to stop)
 
 ## Receiver
 
-UxCast needs a UxPlay with the option `-open`, which accepts senders without
-Apple's FairPlay. It is not in upstream UxPlay yet; build the branch
-[`open-mode`](https://github.com/stsichler/UxPlay/tree/open-mode) and start it
-with:
+UxCast needs two changes to UxPlay that are not in upstream yet:
+
+- [`open-mode`](https://github.com/stsichler/UxPlay/tree/open-mode) (required):
+  the option `-open`, which accepts senders without Apple's FairPlay.
+- [`alac-screen-sync`](https://github.com/stsichler/UxPlay/tree/alac-screen-sync)
+  (recommended): keeps the sound in time with the picture.
+
+Merge both branches, build UxPlay as its README describes, and start it with:
 
 ```sh
 uxplay -open -key          # add -pin to pair by PIN, see "Security"
@@ -137,6 +141,8 @@ name.
 ## Limitations
 
 - No password (UxPlay `-pw`); use `-pin`.
+- On X11 with a 60 Hz screen, `--fps 60` stutters slightly; the default of 30
+  does not.
 
 ## Development
 
