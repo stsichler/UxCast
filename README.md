@@ -150,6 +150,7 @@ name.
 ```sh
 cargo test                        # needs neither network nor display
 scripts/check-env.sh              # checks tools and GStreamer elements
+scripts/release-files.sh TAG      # license texts and full source for a release
 ```
 
 Issues and pull requests are welcome.

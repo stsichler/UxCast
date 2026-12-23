@@ -1,0 +1,11 @@
+# License texts for packages, see scripts/release-files.sh
+accepted = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "MIT",
+    "Unicode-3.0",
+    "GPL-3.0-or-later", # UxCast
+]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+ignore-dev-dependencies = true

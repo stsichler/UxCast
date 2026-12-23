@@ -75,7 +75,7 @@ pub struct Encoder {
 impl Encoder {
     pub fn new() -> Self {
         let mut start = [0; ORDER];
-        start[ORDER - 3..].copy_from_slice(&[-64, -928, 1216]); // as Apple's encoder
+        start[ORDER - 3..].copy_from_slice(&[-64, -928, 1216]); // as Apple's open source encoder
         Self {
             count: 0,
             coefficients: [[start; CHANNELS]; 2],
