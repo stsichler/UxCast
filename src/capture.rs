@@ -21,6 +21,7 @@ pub fn run(
     dump: Option<&Path>,
 ) -> Result<()> {
     media::init()?;
+    video.map(VideoConfig::check).transpose()?;
     let run_time = Duration::from_secs_f64(seconds.max(0.0));
     std::thread::scope(|s| {
         let v = video.map(|cfg| s.spawn(move || capture_video(cfg, run_time, dump)));

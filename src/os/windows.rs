@@ -6,11 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE};
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+};
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_READOBJECTS, OpenInputDesktop,
 };
 use windows_sys::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
@@ -31,6 +34,20 @@ pub fn monotonic_time() -> Duration {
     // Rounded down like gst_util_uint64_scale in GStreamer
     let nanos = u128::from(count as u64) * 1_000_000_000 / u128::from(frequency);
     Duration::from_nanos(nanos as u64)
+}
+
+/// Whether the screen shows what programs must not see: the lock screen or a
+/// request for administrator rights.
+pub fn screen_locked() -> bool {
+    // SAFETY: plain values; the desktop is closed again
+    unsafe {
+        let desktop = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if desktop.is_null() {
+            return io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED as i32);
+        }
+        CloseDesktop(desktop);
+    }
+    false
 }
 
 static STOP: OnceLock<fn()> = OnceLock::new();

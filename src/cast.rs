@@ -87,6 +87,7 @@ pub fn run(opts: &Options) -> Result<()> {
     if opts.video.is_none() && opts.audio.is_none() {
         bail!("nothing to stream");
     }
+    opts.video.map(VideoConfig::check).transpose()?;
     let target = connect::resolve(opts.receiver)?;
     println!("connecting to {} ({})", target.name, target.addr);
     let video = opts.video.map(|v| video_config(v, &target)).transpose()?;

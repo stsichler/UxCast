@@ -91,6 +91,18 @@ impl Default for VideoConfig {
 }
 
 impl VideoConfig {
+    /// Fails if the screen cannot be captured now, before anything starts.
+    pub fn check(&self) -> Result<()> {
+        #[cfg(windows)]
+        if self.source == VideoSource::Screen && crate::os::screen_locked() {
+            bail!(
+                "Windows does not let programs capture a locked screen or a request for \
+                 administrator rights; unlock or answer it, then try again"
+            );
+        }
+        Ok(())
+    }
+
     /// Codec and encoder pairs to try, best first.
     pub(super) fn candidates(&self) -> Result<Vec<(Codec, Encoder)>> {
         let encoders: &[Encoder] = match self.encoder {
