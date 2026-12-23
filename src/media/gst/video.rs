@@ -195,8 +195,9 @@ impl Encoder {
                  bitrate={kbps} key-int-max={gop} ! {caps},{profile}"
             ),
             #[cfg(software_encoders)]
+            // Not usage-type=screen: a film then takes three times the bit rate
             Encoder::Openh264 => format!(
-                "openh264enc usage-type=screen rate-control=bitrate complexity=low \
+                "openh264enc usage-type=camera rate-control=bitrate complexity=low \
                  bitrate={} gop-size={gop} ! {caps}",
                 u64::from(kbps) * 1000
             ),
