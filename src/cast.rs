@@ -149,6 +149,23 @@ fn video_config(cfg: &VideoConfig, target: &Target) -> Result<VideoConfig> {
     Ok(cfg)
 }
 
+/// Start capturing the screen, and connect to the receiver's port for it.
+fn start_video(
+    cfg: &VideoConfig,
+    addr: SocketAddr,
+    key: &[u8; 16],
+    connection: u64,
+) -> Result<(VideoStream, MirrorSender)> {
+    let sender = MirrorSender::connect(addr, key, connection, cfg.width, cfg.height)?;
+    let stream = VideoStream::start(cfg)?;
+    println!(
+        "video: {} ({})",
+        stream.codec().name(),
+        stream.encoder_name()
+    );
+    Ok((stream, sender))
+}
+
 fn stream(
     session: &mut Session,
     receiver: &str,
@@ -171,26 +188,9 @@ fn stream(
     };
     session.record()?;
 
-    let video = match (video, mirror_ports) {
-        (Some(cfg), Some(m)) => {
-            let stream = VideoStream::start(cfg)?;
-            println!(
-                "video: {} ({})",
-                stream.codec().name(),
-                stream.encoder_name()
-            );
-            let addr = SocketAddr::new(peer, m.data_port);
-            let sender = MirrorSender::connect(
-                addr,
-                &session.aes_key,
-                m.stream_connection_id,
-                cfg.width,
-                cfg.height,
-            )?;
-            Some((stream, sender))
-        }
-        _ => None,
-    };
+    // UxPlay delays everything by the age of the first frame it gets. So sound,
+    // which can take a second to open, comes first, and then runs unheard until
+    // the video has started.
     let audio = match (opts.audio, audio_ports) {
         (Some(cfg), Some((control, p))) => {
             let sender = AudioSender::new(
@@ -210,17 +210,43 @@ fn stream(
         )),
         None => None,
     };
-    println!("streaming (Ctrl+C to stop)");
-    tray::show(receiver, || {
-        println!("stopped in the panel");
-        stop();
-    });
-    let start = Instant::now();
-    let end = opts
-        .time
-        .map(|t| start + Duration::from_secs_f64(t.max(0.0)));
+    let live = AtomicBool::new(false);
 
     std::thread::scope(|s| {
+        let audio_thread = audio.map(|(mut stream, mut sender)| {
+            let live = &live;
+            s.spawn(move || -> Result<(u64, u64, u64)> {
+                let _stop = StopAtEnd;
+                let mut frames = 0;
+                while !STOP.load(Ordering::Relaxed) {
+                    let frame = stream.next(POLL)?;
+                    if let Some(f) = frame.filter(|_| live.load(Ordering::Relaxed)) {
+                        sender.send(&f)?;
+                        frames += 1;
+                    }
+                }
+                Ok((frames, sender.bytes(), sender.resent()))
+            })
+        });
+        let video = match (video, mirror_ports) {
+            (Some(cfg), Some(m)) => {
+                let addr = SocketAddr::new(peer, m.data_port);
+                // ends the sound if this fails
+                let started = start_video(cfg, addr, &session.aes_key, m.stream_connection_id);
+                Some(started.inspect_err(|_| stop())?)
+            }
+            _ => None,
+        };
+        live.store(true, Ordering::Relaxed);
+        println!("streaming (Ctrl+C to stop)");
+        tray::show(receiver, || {
+            println!("stopped in the panel");
+            stop();
+        });
+        let start = Instant::now();
+        let end = opts
+            .time
+            .map(|t| start + Duration::from_secs_f64(t.max(0.0)));
         let video_thread = video.map(|(mut stream, mut sender)| {
             s.spawn(move || -> Result<(String, u64, u64)> {
                 let _stop = StopAtEnd;
@@ -250,22 +276,10 @@ fn stream(
                 Ok((encoder, frames, sender.bytes()))
             })
         });
-        let audio_thread = audio.map(|(mut stream, mut sender)| {
-            s.spawn(move || -> Result<(u64, u64, u64)> {
-                let _stop = StopAtEnd;
-                let mut frames = 0;
-                while !STOP.load(Ordering::Relaxed) {
-                    if let Some(f) = stream.next(POLL)? {
-                        sender.send(&f)?;
-                        frames += 1;
-                    }
-                }
-                Ok((frames, sender.bytes(), sender.resent()))
-            })
-        });
 
         let mut error = None;
-        let mut next_feedback = Instant::now() + FEEDBACK_INTERVAL;
+        // The first one at once: the start may have taken long
+        let mut next_feedback = Instant::now();
         loop {
             let until = end.map_or(next_feedback, |e| e.min(next_feedback));
             if stopped_within(until.saturating_duration_since(Instant::now()))
