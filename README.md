@@ -50,6 +50,7 @@ second, and leave `-h265` off.
   hardware encoder works. Encoders: NVIDIA NVENC, VA-API (Intel, AMD; Linux),
   Quick Sync (Intel) and Media Foundation (AMD) on Windows; in software x264
   and OpenH264 (Linux) or the encoder of Windows.
+- Plays 100 ms late to even out the network; `--latency` changes that.
 - Constant memory use: buffers are created at the start and then reused.
 - Icon in the panel or taskbar while streaming, with a menu to stop. On GNOME and KDE with
   Wayland it is the desktop's own; elsewhere the panel must support

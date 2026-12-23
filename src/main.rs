@@ -50,6 +50,9 @@ enum Command {
         /// Stop after this time
         #[arg(short, long, value_name = "SECONDS")]
         time: Option<f64>,
+        /// Play this much later; evens out a slow network
+        #[arg(long, value_name = "MS", default_value_t = 100, value_parser = clap::value_parser!(u64).range(..=1000))]
+        latency: u64,
         #[command(flatten)]
         media: MediaArgs,
         /// Also write the sent video to this file (raw H.264/H.265)
@@ -237,12 +240,14 @@ fn run(cli: Cli) -> Result<()> {
             receiver,
             accept_new,
             time,
+            latency,
             media,
             dump,
         } => cast::run(&cast::Options {
             receiver: receiver.as_deref(),
             accept_new,
             time,
+            latency: Duration::from_millis(latency),
             video: media.video().as_ref(),
             audio: media.audio().as_ref(),
             dump: dump.as_deref(),

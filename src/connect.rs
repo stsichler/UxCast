@@ -94,7 +94,7 @@ pub fn run(spec: Option<&str>, hold: f64, accept_new: bool) -> Result<()> {
         "[::]:0"
     };
     let control = UdpSocket::bind(any)?;
-    let audio = session.setup_audio(control.local_addr()?.port())?;
+    let audio = session.setup_audio(control.local_addr()?.port(), true)?;
     println!(
         "audio stream: data port {}, control port {}",
         audio.data_port, audio.control_port

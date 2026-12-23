@@ -96,6 +96,8 @@ pub struct AudioSender {
     stop: Arc<AtomicBool>,
     resent: Arc<AtomicU64>,
     resend_thread: Option<JoinHandle<()>>,
+    /// How long after its capture the receiver plays the sound.
+    pub latency: Duration,
 }
 
 impl AudioSender {
@@ -146,6 +148,7 @@ impl AudioSender {
             stop,
             resent,
             resend_thread: Some(resend_thread),
+            latency: Duration::ZERO,
         })
     }
 
@@ -163,8 +166,8 @@ impl AudioSender {
         let rtp = self.rtp_base.wrapping_add(frame.position as u32);
         if self.last_sync.is_none_or(|t| t.elapsed() >= SYNC_INTERVAL) {
             let first = self.last_sync.is_none();
-            self.control
-                .send(&sync_packet(first, rtp, clock::ntp(frame.time)))?;
+            let time = clock::ntp(frame.time + self.latency);
+            self.control.send(&sync_packet(first, rtp, time))?;
             self.last_sync = Some(Instant::now());
         }
         let mut data = [0; HEADER + alac::MAX_FRAME_BYTES];

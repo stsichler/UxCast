@@ -66,6 +66,8 @@ pub struct Options<'a> {
     pub time: Option<f64>,
     pub video: Option<&'a VideoConfig>,
     pub audio: Option<&'a AudioConfig>,
+    /// How long after the capture the receiver plays.
+    pub latency: Duration,
     /// Also write the sent video to this file (Annex B).
     pub dump: Option<&'a Path>,
 }
@@ -181,7 +183,7 @@ fn stream(
             } else {
                 "[::]:0"
             })?;
-            let ports = session.setup_audio(control.local_addr()?.port())?;
+            let ports = session.setup_audio(control.local_addr()?.port(), video.is_some())?;
             Some((control, ports))
         }
         None => None,
@@ -193,13 +195,14 @@ fn stream(
     // the video has started.
     let audio = match (opts.audio, audio_ports) {
         (Some(cfg), Some((control, p))) => {
-            let sender = AudioSender::new(
+            let mut sender = AudioSender::new(
                 control,
                 SocketAddr::new(peer, p.data_port),
                 SocketAddr::new(peer, p.control_port),
                 &session.aes_key,
                 &session.aes_iv,
             )?;
+            sender.latency = opts.latency;
             Some((AudioStream::start(cfg)?, sender))
         }
         _ => None,
@@ -248,6 +251,7 @@ fn stream(
             .time
             .map(|t| start + Duration::from_secs_f64(t.max(0.0)));
         let video_thread = video.map(|(mut stream, mut sender)| {
+            sender.latency = opts.latency;
             s.spawn(move || -> Result<(String, u64, u64)> {
                 let _stop = StopAtEnd;
                 let (mut frames, mut codec_data) = (0, Vec::new());

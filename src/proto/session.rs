@@ -153,8 +153,9 @@ impl Session {
     }
 
     /// Set up the audio stream (ALAC 44100/16/2). `control_port` is our UDP
-    /// port for the receiver's resend requests.
-    pub fn setup_audio(&mut self, control_port: u16) -> Result<AudioSetup> {
+    /// port for the receiver's resend requests. `with_video`: play it in time
+    /// with the mirrored screen.
+    pub fn setup_audio(&mut self, control_port: u16, with_video: bool) -> Result<AudioSetup> {
         let mut s = Dictionary::new();
         s.insert("type".into(), STREAM_AUDIO.into());
         s.insert("ct".into(), CT_ALAC.into());
@@ -162,6 +163,7 @@ impl Session {
         s.insert("audioFormat".into(), AUDIO_FORMAT_ALAC_44100_16_2.into());
         s.insert("controlPort".into(), u64::from(control_port).into());
         s.insert("isMedia".into(), true.into());
+        s.insert("usingScreen".into(), with_video.into());
         let reply = self.setup_stream(s, STREAM_AUDIO)?;
         Ok(AudioSetup {
             data_port: port(&reply, "dataPort")?,

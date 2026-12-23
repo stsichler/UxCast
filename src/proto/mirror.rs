@@ -39,6 +39,8 @@ pub struct MirrorSender {
     out: Vec<u8>,
     started: bool,
     bytes: u64,
+    /// How long after its capture the receiver shows a frame.
+    pub latency: Duration,
 }
 
 impl MirrorSender {
@@ -63,6 +65,7 @@ impl MirrorSender {
             out: Vec::with_capacity(FRAME_BUFFER),
             started: false,
             bytes: 0,
+            latency: Duration::ZERO,
         })
     }
 
@@ -83,7 +86,7 @@ impl MirrorSender {
         let Some(codec) = &self.codec_payload else {
             bail!("video frame before codec data")
         };
-        let ts = clock::q32(frame.time);
+        let ts = clock::q32(frame.time + self.latency);
         let out = &mut self.out;
         out.clear();
         if frame.keyframe {
