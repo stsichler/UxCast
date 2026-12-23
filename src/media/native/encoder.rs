@@ -9,6 +9,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, PWSTR};
+use windows_sys::Win32::Media::{TIMERR_NOERROR, timeBeginPeriod, timeEndPeriod};
 
 use super::screen::adapters;
 use crate::media::bitstream::Codec;
@@ -74,6 +75,26 @@ fn subtype(codec: Codec) -> GUID {
     match codec {
         Codec::H264 => MFVideoFormat_H264,
         Codec::H265 => MFVideoFormat_HEVC,
+    }
+}
+
+/// Fine ticks of the Windows timer, for Intel's encoder only: inside, it waits
+/// for the graphics card in ticks, by default of 15.6 ms. That is too slow for
+/// 60 frames per second. Our own code waits for events instead.
+pub struct FineTicks(());
+
+impl FineTicks {
+    pub fn needed_by(encoder: Encoder) -> Option<Self> {
+        // SAFETY: plain value; undone on drop
+        (encoder == Encoder::Qsv && unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR)
+            .then_some(Self(()))
+    }
+}
+
+impl Drop for FineTicks {
+    fn drop(&mut self) {
+        // SAFETY: as often as timeBeginPeriod succeeded
+        unsafe { timeEndPeriod(1) };
     }
 }
 

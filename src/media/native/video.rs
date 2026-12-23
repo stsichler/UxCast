@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::core::Interface;
 
-use super::encoder::{self, Encoder, Found, Mft, Outlet};
+use super::encoder::{self, Encoder, FineTicks, Found, Mft, Outlet};
 use super::frames::{Pool, Unit};
 use super::scale::Scaler;
 use super::screen::{self, Device, Screen, TestPattern};
@@ -183,12 +183,14 @@ impl Video {
         let (units_tx, units) = sync_channel(UNIT_BUFFERS);
         let (ready_tx, ready) = sync_channel(1);
         let (cfg, codec, found) = (cfg.clone(), attempt.codec, Agile(found));
+        let encoder = attempt.encoder;
         let s = shared.clone();
         let capture = std::thread::Builder::new()
             .name("uxcast-video".into())
             .spawn(move || {
                 let found = found;
-                // dropped after the session
+                // both dropped after the session
+                let _ticks = FineTicks::needed_by(encoder);
                 let com = ComThread::join();
                 let session = com
                     .as_ref()
