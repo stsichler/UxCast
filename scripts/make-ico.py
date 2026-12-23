@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make data/uxcast.ico, the icon of the Windows executable, from the SVG files.
+"""Make data/uxcast.ico, the icon of the Windows executable, from uxcast.svg.
 
 Needs PyGObject and GdkPixbuf with support for SVG. Usage: scripts/make-ico.py
 """
@@ -12,12 +12,11 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf
 
 DATA = Path(__file__).resolve().parent.parent / "data"
-SIZES = {16: "uxcast-small", 20: "uxcast-small", 24: "uxcast-small"}
-SIZES |= dict.fromkeys((32, 40, 48, 64, 256), "uxcast")
+SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
 
 
-def picture(size, name):
-    p = GdkPixbuf.Pixbuf.new_from_file_at_size(str(DATA / f"{name}.svg"), size, size)
+def picture(size):
+    p = GdkPixbuf.Pixbuf.new_from_file_at_size(str(DATA / "uxcast.svg"), size, size)
     if size == 256:
         return p.save_to_bufferv("png", [], [])[1]
     rows, line = p.get_pixels(), p.get_rowstride()
@@ -31,7 +30,7 @@ def picture(size, name):
     return header + pixels + bytes((size + 31) // 32 * 4 * size)
 
 
-pictures = {size: picture(size, name) for size, name in SIZES.items()}
+pictures = {size: picture(size) for size in SIZES}
 at = 6 + 16 * len(pictures)
 ico = struct.pack("<HHH", 0, 1, len(pictures))
 for size, data in pictures.items():
