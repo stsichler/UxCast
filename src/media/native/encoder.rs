@@ -10,6 +10,11 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, PWSTR};
 use windows_sys::Win32::Media::{TIMERR_NOERROR, timeBeginPeriod, timeEndPeriod};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+    ProcessPowerThrottling, SetProcessInformation,
+};
 
 use super::screen::adapters;
 use crate::media::bitstream::Codec;
@@ -85,9 +90,33 @@ pub struct FineTicks(());
 
 impl FineTicks {
     pub fn needed_by(encoder: Encoder) -> Option<Self> {
+        if encoder != Encoder::Qsv {
+            return None;
+        }
+        Self::keep_without_window(PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION);
         // SAFETY: plain value; undone on drop
-        (encoder == Encoder::Qsv && unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR)
-            .then_some(Self(()))
+        (unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR).then_some(Self(()))
+    }
+
+    /// Windows 11 ignores the fine ticks for programs without a visible
+    /// window, unless told otherwise. `control`: that flag, or 0 to leave it
+    /// to Windows again.
+    fn keep_without_window(control: u32) {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: control,
+            StateMask: 0,
+        };
+        // Fails on Windows 10, which does not ignore them
+        // SAFETY: valid pointer and size
+        unsafe {
+            SetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                (&raw const state).cast(),
+                size_of_val(&state) as u32,
+            )
+        };
     }
 }
 
@@ -95,6 +124,7 @@ impl Drop for FineTicks {
     fn drop(&mut self) {
         // SAFETY: as often as timeBeginPeriod succeeded
         unsafe { timeEndPeriod(1) };
+        Self::keep_without_window(0);
     }
 }
 
