@@ -51,17 +51,14 @@ impl Encoder {
         self != Encoder::Auto && (self.is_hardware() || codec == Codec::H264)
     }
 
-    /// Name for a supported codec.
-    pub fn name(self, codec: Codec) -> &'static str {
-        match (self, codec) {
-            (Encoder::Nvenc, Codec::H264) => "NVIDIA H.264 Encoder MFT",
-            (Encoder::Nvenc, Codec::H265) => "NVIDIA HEVC Encoder MFT",
-            (Encoder::Qsv, Codec::H264) => "Intel Quick Sync H.264 Encoder MFT",
-            (Encoder::Qsv, Codec::H265) => "Intel Quick Sync HEVC Encoder MFT",
-            (Encoder::Amf, Codec::H264) => "AMD H.264 Encoder MFT",
-            (Encoder::Amf, Codec::H265) => "AMD HEVC Encoder MFT",
-            (Encoder::Software, Codec::H264) => "Windows H.264 Encoder MFT",
-            _ => panic!("unsupported codec"),
+    /// Name to show, like in the help; the same for all codecs.
+    pub fn name(self, _: Codec) -> &'static str {
+        match self {
+            Encoder::Auto => "auto",
+            Encoder::Nvenc => "NVIDIA NVENC",
+            Encoder::Qsv => "Intel Quick Sync Video",
+            Encoder::Amf => "AMD graphics",
+            Encoder::Software => "Windows software encoder",
         }
     }
 
