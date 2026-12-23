@@ -67,7 +67,10 @@ second, and leave `-h265` off.
 
 Optional: a GPU that encodes video. Without one the CPU does it.
 
-**Windows 11 (64 bit):** nothing else.
+**Windows 11 (64 bit):** the [Visual C++
+Redistributable](https://aka.ms/vc14/vc_redist.x64.exe) from Microsoft. Many
+programs install it, so you probably have it; without it Windows reports that
+`VCRUNTIME140.dll` is missing.
 
 **Linux:**
 
