@@ -72,6 +72,7 @@ Packages for x64 and ARM64 are on the
 - **Debian 12, Ubuntu 24.04 or newer:** `sudo apt install ./uxcast_….deb`
 - **Fedora:** `sudo dnf install ./uxcast-….rpm`
 - **openSUSE Leap 16, Tumbleweed:** `sudo zypper install --allow-unsigned-rpm ./uxcast-….rpm`
+- **Arch Linux:** the [recipe](packaging/arch/PKGBUILD) builds a package: `makepkg -si`
 
 The `.rpm` also installs on AlmaLinux 10, but without RPM Fusion or similar it
 needs a graphics card that encodes.
