@@ -60,12 +60,16 @@ second, and leave `-h265` off.
 
 ## Requirements
 
+Optional: a GPU that encodes video. Without one the CPU does it.
+
+**Windows 11 (64 bit):** nothing else.
+
+**Linux:**
+
 - GStreamer 1.22 or newer with the base, good, bad and ugly plugins.
-- On Linux: Avahi (`avahi-daemon`) to find receivers; `HOST:PORT` works without.
+- Avahi (`avahi-daemon`) to find receivers; `HOST:PORT` works without.
 - On Wayland: PipeWire with its GStreamer plugin, and `xdg-desktop-portal` with
   a backend for your desktop that supports ScreenCast.
-- Optional: a GPU that encodes video with NVENC or VA-API. Without one the CPU
-  does it (x264 or OpenH264; on Windows its own encoder).
 - Optional, for VA-API: access to `/dev/udmabuf`; saves memory traffic.
 
 On Debian and Ubuntu:
@@ -74,25 +78,25 @@ On Debian and Ubuntu:
 sudo apt install gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-pipewire avahi-daemon
 ```
 
-On Windows 11 (64 bit):
-
-- [GStreamer](https://gstreamer.freedesktop.org/download/) (MSVC, tested with
-  1.28), with its `bin` folder in `PATH`.
-
 ## Build
 
-Needs Rust 1.85 or newer (Ubuntu 24.04: `rustc-1.85`, `cargo-1.85`), a C
-linker, `pkg-config` and the GStreamer development files (Debian and Ubuntu:
-`build-essential pkg-config libgstreamer1.0-dev
-libgstreamer-plugins-base1.0-dev`; Windows: Visual Studio Build Tools, and
-GStreamer's `lib\pkgconfig` in `PKG_CONFIG_PATH`).
+Needs Rust 1.85 or newer, and:
+
+- Windows: Visual Studio Build Tools.
+- Linux: a C linker, `pkg-config` and the GStreamer development files (Debian
+  and Ubuntu: `build-essential pkg-config libgstreamer1.0-dev
+  libgstreamer-plugins-base1.0-dev`; Ubuntu 24.04 has Rust as `rustc-1.85`,
+  `cargo-1.85`).
 
 ```sh
 cargo build --release    # creates target/release/uxcast
 ```
 
-On Windows, `--features software-encoders` adds x264 and OpenH264. Releases
-leave them out because of patents.
+If capturing or encoding fails on Windows, try GStreamer instead: install
+[it](https://gstreamer.freedesktop.org/download/) (MSVC, tested with 1.28), put
+its `bin` folder in `PATH` and its `lib\pkgconfig` in `PKG_CONFIG_PATH`, and
+build with `--features gstreamer`. `--features software-encoders` also adds
+x264 and OpenH264; releases leave them out because of patents.
 
 ## Use
 

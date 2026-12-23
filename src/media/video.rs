@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 
 use super::backend::{self, Attempt, Capture, Encoder};
-#[cfg(all(test, feature = "gstreamer"))]
+#[cfg(all(test, gst))]
 use super::bitstream::nal_units;
 use super::bitstream::{Codec, ParameterSets, SpsCache, clean_au, codec_data};
 
@@ -130,7 +130,7 @@ pub struct VideoFrame {
     pub codec_data: Option<Vec<u8>>,
 }
 
-#[cfg(all(test, feature = "gstreamer"))]
+#[cfg(all(test, gst))]
 impl VideoFrame {
     /// NAL unit types in this access unit.
     pub fn nal_types(&self) -> Vec<u8> {

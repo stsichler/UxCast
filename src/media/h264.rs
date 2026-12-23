@@ -67,7 +67,7 @@ pub fn fix_sps(nal: &[u8]) -> Result<Option<Vec<u8>>> {
 
 /// The SPS NAL unit with the colours described as BT.709, 16-235; `None` if
 /// it describes colours already, or has no VUI (see [`fix_sps`]).
-#[cfg(any(test, not(feature = "gstreamer")))]
+#[cfg(any(test, not(gst)))]
 pub fn describe_colours(nal: &[u8]) -> Result<Option<Vec<u8>>> {
     let rbsp = unescape(nal.get(1..).context("empty SPS")?);
     let Some(flag) = layout(&rbsp)?.signal_flag else {
@@ -89,7 +89,7 @@ pub fn describe_colours(nal: &[u8]) -> Result<Option<Vec<u8>>> {
 }
 
 /// Position after the last bit that is set, the stop bit.
-#[cfg(any(test, not(feature = "gstreamer")))]
+#[cfg(any(test, not(gst)))]
 pub fn end(rbsp: &[u8]) -> usize {
     let last = rbsp.iter().rposition(|&b| b != 0);
     last.map_or(0, |i| i * 8 + 8 - rbsp[i].trailing_zeros() as usize)
@@ -109,7 +109,7 @@ struct Layout {
     /// `vui_parameters_present_flag`
     vui_flag: usize,
     /// `video_signal_type_present_flag`; `None` without VUI
-    #[cfg_attr(all(not(test), feature = "gstreamer"), expect(dead_code))]
+    #[cfg_attr(all(not(test), gst), expect(dead_code))]
     signal_flag: Option<usize>,
     /// `pic_struct_present_flag`; `None` without VUI
     pic_struct_flag: Option<usize>,
@@ -229,7 +229,7 @@ impl BitWriter {
     /// same in H.264 and H.265: BT.709, 16-235 unless `old` states the range.
     /// Reads the `old` ones; returns false and writes nothing if they
     /// describe the colours already.
-    #[cfg(any(test, not(feature = "gstreamer")))]
+    #[cfg(any(test, not(gst)))]
     pub fn video_signal_type(&mut self, old: &mut Bits) -> Result<bool> {
         let present = old.u(1)? == 1;
         // Format (5: not specified) and full range; Intel writes only these

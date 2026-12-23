@@ -2,8 +2,9 @@
 //!
 //! What all ways to capture and encode have in common is here: settings,
 //! choice of the encoder, and bringing the data into the form that AirPlay
-//! needs. The rest is in a `backend`: GStreamer (`gst`, feature `gstreamer`),
-//! or on Windows without it Windows' own means (`native`). A backend offers:
+//! needs. The rest is in a `backend`: GStreamer (`gst`) on Linux, Windows' own
+//! means (`native`) on Windows, or there with the feature `gstreamer` also
+//! `gst`. A backend offers:
 //!
 //! - `init`, and `Encoder`: the encoders to choose from;
 //! - `open`: the ways (`Attempt`) to capture and encode the screen
@@ -17,26 +18,30 @@
 pub mod alac;
 mod audio;
 pub mod bitstream;
-#[cfg(feature = "gstreamer")]
+#[cfg(gst)]
 mod gst;
 mod h264;
-#[cfg(any(test, not(feature = "gstreamer")))]
+#[cfg(any(test, not(gst)))]
 mod h265;
-#[cfg(all(windows, not(feature = "gstreamer")))]
+#[cfg(all(windows, not(gst)))]
 mod native;
 #[cfg(windows)]
 mod screen_clock;
 mod video;
 
-#[cfg(feature = "gstreamer")]
+#[cfg(gst)]
 use gst as backend;
-#[cfg(all(test, feature = "gstreamer"))]
+#[cfg(all(test, gst))]
 use gst::missing;
-#[cfg(all(windows, not(feature = "gstreamer")))]
+#[cfg(all(windows, not(gst)))]
 use native as backend;
 
-#[cfg(not(any(windows, feature = "gstreamer")))]
-compile_error!("this system needs the feature `gstreamer`");
+#[cfg(not(any(windows, gst)))]
+compile_error!("only Linux and Windows are supported");
+
+// Only `native` needs them, but Cargo cannot leave them out with a feature
+#[cfg(all(windows, gst))]
+use {windows as _, windows_core as _};
 
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
 pub use backend::{Encoder, init};

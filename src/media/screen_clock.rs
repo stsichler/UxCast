@@ -31,7 +31,7 @@ pub fn refresh_period() -> Option<Duration> {
 /// Time from frame to frame that shows a whole number of the screen's pictures
 /// each, if `fps` allows that, give or take 2 %: 29.975 per second at 59.95 Hz.
 /// At any other rate the two drift, and movement stutters now and then.
-#[cfg(any(test, not(feature = "gstreamer")))]
+#[cfg(any(test, not(gst)))]
 pub fn in_step(refresh: Duration, fps: u32) -> Option<Duration> {
     let wanted = Duration::from_secs(1) / fps.max(1);
     let refreshes = wanted.div_duration_f64(refresh).round().max(1.0) as u32;
@@ -120,7 +120,7 @@ impl ScreenClock {
     }
 
     /// Wait until `due` (see [`crate::clock::now`]).
-    #[cfg(not(feature = "gstreamer"))]
+    #[cfg(not(gst))]
     pub fn wait_until(&mut self, due: Duration) {
         self.wait(|| {
             due.checked_sub(crate::clock::now())
@@ -131,7 +131,7 @@ impl ScreenClock {
     /// Wait for the screen's picture closest to `due`. Returns `due`, moved a
     /// little towards that picture: in the long run it follows the screen, but
     /// not each late wake-up. For times that are [`in_step`].
-    #[cfg(not(feature = "gstreamer"))]
+    #[cfg(not(gst))]
     pub fn wait_in_step(&mut self, due: Duration, refresh: Duration) -> Duration {
         let left = || due.saturating_sub(crate::clock::now());
         // Not more often than pictures fit in, see `wait`

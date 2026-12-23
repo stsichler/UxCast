@@ -11,12 +11,9 @@ keywords = ["airplay", "screencast", "mirroring", "uxplay", "wayland"]
 categories = ["command-line-utilities", "multimedia::video"]
 
 [features]
-default = ["gstreamer"]
-# Capture and encode with GStreamer. Required on Linux.
-gstreamer = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video", "dep:gstreamer-allocators"]
-# Instead, on Windows: use its own means (Desktop Duplication, Media
-# Foundation, WASAPI). Build with `--no-default-features --features native`.
-native = ["dep:windows", "dep:windows-core"]
+# Windows: capture and encode with GStreamer instead of Windows' own means
+# (Desktop Duplication, Media Foundation, WASAPI). Always on for Linux.
+gstreamer = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video"]
 # Windows: also use x264 and OpenH264 if GStreamer has them. Releases leave
 # them out (patents); Windows brings its own software encoder. Always on for
 # Linux, where they come from the distribution.
@@ -30,9 +27,6 @@ clap = { version = "4.5", features = ["derive", "wrap_help"] }
 ctr = "0.10"
 ed25519-dalek = "3"
 getrandom = "0.4"
-gstreamer = { version = "0.24", optional = true }
-gstreamer-app = { version = "0.24", optional = true }
-gstreamer-video = { version = "0.24", optional = true }
 num-bigint = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -42,15 +36,21 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = { version = "0.3", default-features = false }
-gstreamer-allocators = { version = "0.24", features = ["v1_16"], optional = true }
+gstreamer = "0.24"
+gstreamer-allocators = { version = "0.24", features = ["v1_16"] }
+gstreamer-app = "0.24"
+gstreamer-video = "0.24"
 libc = "0.2"
 wayland-client = "0.31"
 x11rb = { version = "0.13", features = ["randr"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(windows)'.dependencies]
+gstreamer = { version = "0.24", optional = true }
+gstreamer-app = { version = "0.24", optional = true }
+gstreamer-video = { version = "0.24", optional = true }
 # COM interfaces for capture and encoding without GStreamer
-windows = { version = "0.101", optional = true, features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
@@ -65,7 +65,7 @@ windows = { version = "0.101", optional = true, features = [
     "Win32_System_Ole",
     "Win32_System_Variant",
 ] }
-windows-core = { version = "0.101", optional = true } # for `windows::core::implement`
+windows-core = "0.101" # for `windows::core::implement`
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

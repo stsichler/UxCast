@@ -108,7 +108,7 @@ fn fix_sps(codec: Codec, sps: &[u8]) -> Result<Option<Vec<u8>>> {
     };
     // Encoders of Media Foundation often keep quiet about the colours. An SPS
     // that we do not understand is better than none.
-    #[cfg(not(feature = "gstreamer"))]
+    #[cfg(not(gst))]
     {
         let sps = fixed.as_deref().unwrap_or(sps);
         let described = match codec {
