@@ -4,10 +4,9 @@
 //! whole fraction of it, each frame shows the next picture; at any other rate
 //! the two drift, and movement stutters now and then.
 //!
-//! Not for a frame at every refresh: copying the picture then leaves the X
-//! server hardly any time. Depending on the moment of the start, most frames
-//! showed an old picture for as long as the stream ran; drifting, it is only
-//! some of them.
+//! Not for a frame at every refresh, where many frames would show an old
+//! picture: that is for `uxcastx11src` (see `x11src.rs`), if the X server has
+//! what it needs.
 
 use anyhow::Result;
 use gstreamer as gst;
@@ -48,6 +47,20 @@ pub fn frame_rate(fps: u32) -> gst::Fraction {
     rate_for(&refresh_rates().unwrap_or_default(), fps)
 }
 
+/// Whether `fps` wanted frames per second are one at every refresh.
+pub fn every_refresh(fps: u32) -> bool {
+    every_for(&refresh_rates().unwrap_or_default(), fps)
+}
+
+fn every_for(rates: &[f64], fps: u32) -> bool {
+    let Some(&hz) = rates.first() else {
+        return false;
+    };
+    rates.iter().all(|r| (r - hz).abs() <= hz / 1e4)
+        && pace::fits(hz, fps)
+        && (hz / f64::from(fps)).round() < 2.0
+}
+
 fn rate_for(rates: &[f64], fps: u32) -> gst::Fraction {
     let wanted = gst::Fraction::new(fps as i32, 1);
     let Some(&hz) = rates.first() else {
@@ -79,5 +92,15 @@ mod tests {
         assert_eq!(rate_for(&[144.0], 30), f(30, 1));
         assert_eq!(rate_for(&[59.95, 75.0], 30), f(30, 1));
         assert_eq!(rate_for(&[], 30), f(30, 1));
+    }
+
+    #[test]
+    fn every_refresh_if_it_fits() {
+        assert!(every_for(&[59.95], 60));
+        assert!(every_for(&[59.95, 59.95], 60));
+        assert!(!every_for(&[59.95], 30));
+        assert!(!every_for(&[144.0], 60));
+        assert!(!every_for(&[59.95, 75.0], 60));
+        assert!(!every_for(&[], 60));
     }
 }

@@ -58,6 +58,11 @@ impl Screen {
     }
 }
 
+/// Make the own elements of this platform known to GStreamer: none.
+pub fn register() -> Result<(), gst::glib::BoolError> {
+    Ok(())
+}
+
 /// Ways for raw frames through graphics memory, best first, each with what it
 /// means if it does not work. `screen` is the screen to capture.
 pub fn gpu_routes(

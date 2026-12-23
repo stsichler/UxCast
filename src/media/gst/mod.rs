@@ -39,6 +39,7 @@ pub fn init() -> Result<()> {
     gst::init().context("cannot initialise GStreamer")?;
     recycle::install();
     pace::register().context("cannot set up GStreamer")?;
+    platform::register().context("cannot set up GStreamer")?;
     Ok(())
 }
 

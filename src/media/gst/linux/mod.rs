@@ -8,8 +8,14 @@ mod shared_pool;
 mod speaker;
 mod va_buffers;
 mod x11;
+mod x11src;
 
 pub use speaker::OutputDelay;
+
+/// Make the own elements of this platform known to GStreamer.
+pub fn register() -> Result<(), gst::glib::BoolError> {
+    x11src::register()
+}
 
 use anyhow::{Context, Result};
 use gstreamer as gst;
@@ -62,6 +68,14 @@ impl Screen {
     /// Pipeline source with frames in system memory.
     pub fn source(&self, fps: u32) -> String {
         match self {
+            Self::X11 if x11::every_refresh(fps) => match x11src::unusable() {
+                None => format!("uxcastx11src fps={fps}"),
+                Some(why) => {
+                    static ONCE: std::sync::Once = std::sync::Once::new();
+                    ONCE.call_once(|| eprintln!("warning: {why}; the picture can stutter"));
+                    x11_source(x11::frame_rate(fps))
+                }
+            },
             Self::X11 => x11_source(x11::frame_rate(fps)),
             Self::Wayland(cast) => cast.source(fps, false),
         }

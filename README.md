@@ -141,8 +141,6 @@ name.
 ## Limitations
 
 - No password (UxPlay `-pw`); use `-pin`.
-- On X11 with a 60 Hz screen, `--fps 60` stutters slightly; the default of 30
-  does not.
 
 ## Development
 
