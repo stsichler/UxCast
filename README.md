@@ -159,10 +159,9 @@ something gets in your way, please open an issue.
 
 [GPL-3.0-or-later](LICENSE)
 
-The panel icon is based on `screen-shared-symbolic` from the Adwaita icon theme
-by the [GNOME Project](https://www.gnome.org). The letters of the logo are based
-on the font [Montserrat](https://github.com/JulietaUla/Montserrat) (SIL Open
-Font License 1.1).
+The letters of the logo are based on the font
+[Montserrat](https://github.com/JulietaUla/Montserrat) (SIL Open Font License
+1.1).
 
 UxCast is not affiliated with or endorsed by Apple. AirPlay and Apple TV are
 trademarks of Apple Inc.
