@@ -48,15 +48,16 @@ pub fn frame_rate(fps: u32) -> gst::Fraction {
 }
 
 /// Refreshes per frame for `fps` wanted frames per second, if a whole number
-/// of them fits on all screens.
-pub fn refreshes_per_frame(fps: u32) -> Option<u32> {
-    every_for(&refresh_rates().unwrap_or_default(), fps)
+/// of them fits on all screens, and the time from one refresh to the next (ns).
+pub fn in_step(fps: u32) -> Option<(u64, u64)> {
+    in_step_with(&refresh_rates().unwrap_or_default(), fps)
 }
 
-fn every_for(rates: &[f64], fps: u32) -> Option<u32> {
+fn in_step_with(rates: &[f64], fps: u32) -> Option<(u64, u64)> {
     let &hz = rates.first()?;
     let same = rates.iter().all(|r| (r - hz).abs() <= hz / 1e4);
-    (same && pace::fits(hz, fps)).then(|| (hz / f64::from(fps)).round().max(1.0) as u32)
+    let every = (hz / f64::from(fps)).round().max(1.0) as u64;
+    (same && pace::fits(hz, fps)).then_some((every, (1e9 / hz).round() as u64))
 }
 
 fn rate_for(rates: &[f64], fps: u32) -> gst::Fraction {
@@ -94,11 +95,13 @@ mod tests {
 
     #[test]
     fn each_nth_refresh_if_it_fits() {
-        assert_eq!(every_for(&[59.95], 60), Some(1));
-        assert_eq!(every_for(&[59.95, 59.95], 30), Some(2));
-        assert_eq!(every_for(&[144.0], 48), Some(3));
-        assert_eq!(every_for(&[144.0], 60), None);
-        assert_eq!(every_for(&[59.95, 75.0], 30), None);
-        assert_eq!(every_for(&[], 30), None);
+        let every = |rates: &[f64], fps| in_step_with(rates, fps).map(|(every, _)| every);
+        assert_eq!(in_step_with(&[50.0], 50), Some((1, 20_000_000)));
+        assert_eq!(every(&[59.95], 60), Some(1));
+        assert_eq!(every(&[59.95, 59.95], 30), Some(2));
+        assert_eq!(every(&[144.0], 48), Some(3));
+        assert_eq!(every(&[144.0], 60), None);
+        assert_eq!(every(&[59.95, 75.0], 30), None);
+        assert_eq!(every(&[], 30), None);
     }
 }

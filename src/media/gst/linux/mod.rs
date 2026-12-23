@@ -9,6 +9,7 @@ mod speaker;
 mod va_buffers;
 mod x11;
 mod x11src;
+mod x11wire;
 
 pub use speaker::OutputDelay;
 
@@ -69,14 +70,12 @@ impl Screen {
     pub fn source(&self, fps: u32) -> String {
         match self {
             Self::X11 => {
-                let every = x11::refreshes_per_frame(fps);
-                match every.map(|n| (n, x11src::unusable())) {
-                    Some((n, None)) => return format!("uxcastx11src fps={fps} every={n}"),
-                    Some((_, Some(why))) => {
-                        static ONCE: std::sync::Once = std::sync::Once::new();
-                        ONCE.call_once(|| eprintln!("warning: {why}; the picture can stutter"));
-                    }
-                    None => {}
+                if x11::in_step(fps).is_some() {
+                    let Some(why) = x11src::unusable() else {
+                        return format!("uxcastx11src fps={fps}");
+                    };
+                    static ONCE: std::sync::Once = std::sync::Once::new();
+                    ONCE.call_once(|| eprintln!("warning: {why}; the picture can stutter"));
                 }
                 x11_source(x11::frame_rate(fps))
             }
