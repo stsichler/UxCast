@@ -63,7 +63,22 @@ second, and leave `-h265` off.
 - Streams only to receivers you trust, see [Security](#security).
 - Ends cleanly when the receiver disappears.
 
+## Install
+
+Packages for x64 and ARM64 are on the
+[releases page](https://github.com/stsichler/UxCast/releases):
+
+- **Windows 11:** `uxcast-…-setup.exe`. Then open a new terminal.
+- **Debian 12, Ubuntu 24.04 or newer:** `sudo apt install ./uxcast_….deb`
+- **Fedora:** `sudo dnf install ./uxcast-….rpm`
+- **openSUSE Leap 16, Tumbleweed:** `sudo zypper install --allow-unsigned-rpm ./uxcast-….rpm`
+
+The `.rpm` also installs on AlmaLinux 10, but without RPM Fusion or similar it
+needs a graphics card that encodes.
+
 ## Requirements
+
+The packages bring what is needed.
 
 Optional: a GPU that encodes video. Without one the CPU does it.
 
@@ -151,6 +166,7 @@ name.
 cargo test                        # needs neither network nor display
 scripts/check-env.sh              # checks tools and GStreamer elements
 scripts/release-files.sh TAG      # license texts and full source for a release
+git tag v1.2.3 && git push origin v1.2.3   # GitHub builds all packages and drafts a release
 ```
 
 Issues and pull requests are welcome.

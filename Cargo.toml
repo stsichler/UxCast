@@ -10,6 +10,48 @@ readme = "README.md"
 keywords = ["airplay", "screencast", "mirroring", "uxplay", "wayland"]
 categories = ["command-line-utilities", "multimedia::video"]
 
+# Debian package, see packaging/linux/build.sh
+[package.metadata.deb]
+maintainer = "Stefan Sichler <stsichler@web.de>"
+section = "video"
+priority = "optional"
+extended-description = """\
+Sends picture and sound of the desktop (X11 or Wayland) to a Linux machine that
+runs UxPlay, e.g. a Raspberry Pi on a TV. Does not work with Apple TV."""
+# "bad" has the encoders for graphics cards, "ugly" has x264
+depends = "$auto, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad"
+recommends = "gstreamer1.0-plugins-ugly, gstreamer1.0-pipewire, avahi-daemon"
+license-file = ["LICENSE", "0"]
+assets = [
+    ["target/release/uxcast", "usr/bin/", "755"],
+    ["README.md", "usr/share/doc/uxcast/", "644"],
+    ["target/licenses/*", "usr/share/doc/uxcast/", "644"],
+    ["data/uxcast.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+]
+
+# One package for Fedora, openSUSE and others: their packages have different names,
+# but all of them tell which GStreamer elements they contain
+[package.metadata.generate-rpm]
+license = "GPL-3.0-or-later"
+require-sh = false
+assets = [
+    { source = "target/release/uxcast", dest = "/usr/bin/uxcast", mode = "755" },
+    { source = "README.md", dest = "/usr/share/doc/uxcast/README.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/uxcast/LICENSE", mode = "644" },
+    { source = "target/licenses/*", dest = "/usr/share/licenses/uxcast/", mode = "644" },
+    { source = "data/uxcast.svg", dest = "/usr/share/icons/hicolor/scalable/apps/uxcast.svg", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+"gstreamer1(element-videoconvert)()(64bit)" = "*" # base
+"gstreamer1(element-pulsesrc)()(64bit)" = "*"     # good
+"gstreamer1(element-h264parse)()(64bit)" = "*"    # bad
+
+[package.metadata.generate-rpm.recommends]
+"gstreamer1(element-openh264enc)()(64bit)" = "*"
+"gstreamer1(element-pipewiresrc)()(64bit)" = "*"
+avahi = "*"
+
 [features]
 # Windows: capture and encode with GStreamer instead of Windows' own means
 # (Desktop Duplication, Media Foundation, WASAPI). Always on for Linux.
