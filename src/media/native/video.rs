@@ -20,7 +20,7 @@ use windows::core::Interface;
 use super::encoder::{self, Encoder, Found, Mft, Outlet};
 use super::frames::{Pool, Unit};
 use super::scale::Scaler;
-use super::screen::{Device, Screen, TestPattern};
+use super::screen::{self, Device, Screen, TestPattern};
 use super::{Agile, ComThread, from_mf_time, join_within, mf_time};
 use crate::media::FRAME_BUFFER;
 use crate::media::bitstream::Codec;
@@ -71,21 +71,33 @@ impl Capture {
 pub fn open(cfg: &VideoConfig) -> Result<(Capture, Vec<Attempt>)> {
     super::init()?;
     let all = cfg.candidates()?;
-    let mut attempts = Vec::new();
+    let mut found = Vec::new();
     for &(codec, encoder) in &all {
-        if encoder::find(encoder, codec)?.is_some() {
-            attempts.push(Attempt {
-                codec,
-                encoder,
-                warning: format!("encoder {} does not work", encoder.name(codec)),
-            });
+        if let Some(f) = encoder::find(encoder, codec)? {
+            found.push((codec, encoder, f.adapter));
         }
     }
-    if attempts.is_empty() {
+    if found.is_empty() {
         let names: Vec<_> = all.iter().map(|(c, e)| e.name(*c)).collect();
         bail!("no video encoder found ({})", names.join(", "));
     }
-    Ok((Capture, attempts))
+    if let Ok(screen) = screen::primary_adapter() {
+        prefer_adapter(&mut found, screen);
+    }
+    let attempts = found.into_iter().map(|(codec, encoder, _)| Attempt {
+        codec,
+        encoder,
+        warning: format!("encoder {} does not work", encoder.name(codec)),
+    });
+    Ok((Capture, attempts.collect()))
+}
+
+/// Move the encoders of the screen's adapter to the front of their codec:
+/// frames for others take a detour through system memory.
+fn prefer_adapter(found: &mut [(Codec, Encoder, Option<u64>)], screen: u64) {
+    for same_codec in found.chunk_by_mut(|a, b| a.0 == b.0) {
+        same_codec.sort_by_key(|(_, _, adapter)| *adapter != Some(screen));
+    }
 }
 
 /// What the capture thread and the caller share.
@@ -529,7 +541,7 @@ impl Session {
             if self.source.update(&self.device)? {
                 self.scaler = new_scaler(&self.device, &self.source, cfg)?;
             }
-            if !self.encoder_ready(period / 2) {
+            if self.shared.waiting.load(Relaxed) >= ENCODED_QUEUE {
                 self.shared.overrun();
                 continue;
             }
@@ -539,7 +551,15 @@ impl Session {
                 self.shared.overrun();
                 continue;
             };
+            // Before waiting for the encoder, which may still work on the last
+            // frame: one after the other is too slow for 60 frames per second
+            // if frames go through system memory
             self.fill(&sample)?;
+            // Sometimes one frame takes the encoder longer
+            if self.mft.events.is_some() && !self.shared.asked_within(period / 2) {
+                self.shared.overrun();
+                continue;
+            }
             // SAFETY: plain values
             unsafe {
                 sample.SetSampleTime(mf_time(time))?;
@@ -557,13 +577,6 @@ impl Session {
             }
         }
         Ok(())
-    }
-
-    /// Whether the encoder takes a frame: there is room for the result, and it
-    /// asks for one within `limit` (sometimes one frame takes it longer).
-    fn encoder_ready(&self, limit: Duration) -> bool {
-        self.shared.waiting.load(Relaxed) < ENCODED_QUEUE
-            && (self.mft.events.is_none() || self.shared.asked_within(limit))
     }
 
     /// Scale the newest picture into `sample`.
@@ -738,6 +751,27 @@ mod tests {
             ..Default::default()
         };
         Some(VideoStream::start(&cfg).unwrap())
+    }
+
+    #[test]
+    fn encoder_of_the_screens_adapter_first() {
+        use {Codec::*, Encoder::*};
+        let (nvidia, intel) = (Some(1), Some(2));
+        let all = [
+            (H265, Nvenc, nvidia),
+            (H265, Qsv, intel),
+            (H264, Nvenc, nvidia),
+            (H264, Qsv, intel),
+            (H264, Software, None),
+        ];
+        let order = |screen| {
+            let mut found = all;
+            prefer_adapter(&mut found, screen);
+            found.map(|(_, e, _)| e)
+        };
+        assert_eq!(order(1), [Nvenc, Qsv, Nvenc, Qsv, Software]);
+        assert_eq!(order(2), [Qsv, Nvenc, Qsv, Nvenc, Software]);
+        assert_eq!(order(3), order(1), "screen on an adapter without encoder");
     }
 
     /// Each keyframe can be decoded on its own, frames come evenly, and our

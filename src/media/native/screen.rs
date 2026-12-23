@@ -227,6 +227,11 @@ fn primary_output() -> Result<(IDXGIAdapter1, IDXGIOutput1)> {
     bail!("no monitor found")
 }
 
+/// LUID of the adapter that has the primary monitor.
+pub fn primary_adapter() -> Result<u64> {
+    luid(&primary_output()?.0)
+}
+
 impl Screen {
     pub fn open() -> Result<(Device, Self)> {
         let (adapter, output) = primary_output()?;
