@@ -69,6 +69,7 @@ Packages for x64 and ARM64 are on the
 [releases page](https://github.com/stsichler/UxCast/releases):
 
 - **Windows 11:** `uxcast-…-setup.exe`. Then open a new terminal.
+  It is not signed yet, so Windows may warn: *More info*, *Run anyway*.
 - **Debian 12, Ubuntu 24.04 or newer:** `sudo apt install ./uxcast_….deb`
 - **Fedora:** `sudo dnf install ./uxcast-….rpm`
 - **openSUSE Leap 16, Tumbleweed:** `sudo zypper install --allow-unsigned-rpm ./uxcast-….rpm`
