@@ -81,6 +81,27 @@ pub struct ScreenClock {
     timer: Timer,
     /// Whether the closest picture came before the time, last time.
     before: bool,
+    /// When the screen last showed a picture that [`Self::wait_in_step`]
+    /// waited for.
+    #[cfg(not(gst))]
+    picture: Option<Duration>,
+}
+
+/// Whether the screen's next picture is closer to `due` than the current one.
+/// The time left does not tell: once a frame has taken more than half a
+/// refresh, little is left, but the picture for the next one is yet to come.
+#[cfg(any(test, not(gst)))]
+fn next_is_closest(
+    picture: Option<Duration>,
+    now: Duration,
+    due: Duration,
+    refresh: Duration,
+) -> bool {
+    let next = picture.map_or(now + refresh, |p| {
+        let shown = now.saturating_sub(p).div_duration_f64(refresh) as u32;
+        p + refresh * shown.saturating_add(1)
+    });
+    next < due + refresh / 2
 }
 
 impl ScreenClock {
@@ -89,6 +110,8 @@ impl ScreenClock {
         Some(Self {
             timer: Timer::new()?,
             before: false,
+            #[cfg(not(gst))]
+            picture: None,
         })
     }
 
@@ -137,10 +160,12 @@ impl ScreenClock {
         // Not more often than pictures fit in, see `wait`
         let most = left().div_duration_f32(refresh) as u32 + 2;
         for _ in 0..most {
+            let now = crate::clock::now();
             // SAFETY: no arguments
-            if left() < refresh / 2 || unsafe { DwmFlush() } < 0 {
+            if !next_is_closest(self.picture, now, due, refresh) || unsafe { DwmFlush() } < 0 {
                 break;
             }
+            self.picture = Some(crate::clock::now());
         }
         if left() >= refresh / 2 {
             // no pictures to wait for
@@ -158,6 +183,21 @@ impl ScreenClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closest_picture() {
+        let ms = Duration::from_millis;
+        // Pictures at 100, 110, 120 ...
+        let next = |now, due| next_is_closest(Some(ms(100)), ms(now), ms(due), ms(10));
+        assert!(next(101, 110));
+        assert!(next(108, 110), "the last frame took long");
+        assert!(next(101, 130), "several to go");
+        assert!(!next(111, 111), "it was there just now");
+        assert!(!next(114, 110), "late");
+        assert!(next(127, 128), "pictures that nobody waited for");
+        assert!(next_is_closest(None, ms(101), ms(130), ms(10)));
+        assert!(!next_is_closest(None, ms(101), ms(103), ms(10)));
+    }
 
     #[test]
     fn frames_in_step_with_the_screen() {
