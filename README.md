@@ -95,6 +95,8 @@ programs install it, so you probably have it; without it Windows reports that
 - On Wayland: PipeWire with its GStreamer plugin, and `xdg-desktop-portal` with
   a backend for your desktop that supports ScreenCast.
 - Optional, for VA-API: access to `/dev/udmabuf`; saves memory traffic.
+- Older Intel graphics on Debian and Ubuntu encode only with the package
+  `intel-media-va-driver-non-free`.
 
 On Debian and Ubuntu:
 
