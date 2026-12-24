@@ -136,8 +136,8 @@ cargo build --release --manifest-path gui/Cargo.toml --target-dir target
 ```
 
 - Windows: made with [Slint](https://slint.dev/), needs Rust 1.95.
-- Linux: made with GTK 4 and libadwaita 1.5 or newer (`libadwaita-1-dev`), or with Slint:
-  add `--no-default-features --features slint`.
+- Linux: made with GTK 4 and libadwaita 1.5 or newer (`libadwaita-1-dev`), or with Slint
+  (Rust 1.95, `libfontconfig-dev`): add `--no-default-features --features slint`.
 
 `packaging/linux/local.sh` builds packages to try (`.deb`, `.rpm`, Flatpak; needs Docker).
 

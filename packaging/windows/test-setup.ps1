@@ -38,6 +38,10 @@ for ($i = 0; -not $window.HasExited -and $window.MainWindowTitle -ne 'UxCast' -a
 Assert 'the window opens' ($window.MainWindowTitle -eq 'UxCast')
 [void]$window.CloseMainWindow()
 Assert 'the window closes' ($window.WaitForExit(10000) -and $window.ExitCode -eq 0)
+# Its last search for receivers may still run for some seconds
+$left = @(Get-Process uxcast -ErrorAction SilentlyContinue)
+"still running: $($left.Count)"
+$left | Wait-Process -Timeout 20
 foreach ($file in 'LICENSE.txt', 'THIRD-PARTY-LICENSES.txt', 'THIRD-PARTY-LICENSES-gui.txt') {
     Assert "license texts: $file" (Test-Path "$app\$file")
 }

@@ -40,9 +40,9 @@ struct Ui {
 }
 
 pub fn run() -> ExitCode {
-    // On Linux: the name of the .desktop file, for the icon
-    let _ = slint::set_xdg_app_id(crate::APP_ID);
     let result = MainWindow::new().and_then(|window| {
+        // On Linux: the name of the .desktop file, for the icon. Fails without a window.
+        slint::set_xdg_app_id(crate::APP_ID)?;
         let ui = Rc::new(Ui {
             window,
             choices: RefCell::default(),
