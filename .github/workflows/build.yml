@@ -29,15 +29,23 @@ jobs:
       - name: The tag must match the version in Cargo.toml
         if: github.ref_type == 'tag'
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
-          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Cargo.toml has version $version"; exit 1; }
+          for file in Cargo.toml gui/Cargo.toml; do
+            version=$(cargo metadata --no-deps --format-version 1 --manifest-path $file | jq -r '.packages[0].version')
+            [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::$file has version $version"; exit 1; }
+          done
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny,cargo-about
       - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy,rust-docs && rustup default stable
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libadwaita-1-dev
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: The window, with GTK and with Slint
+        working-directory: gui
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features --features slint -- -D warnings
       - run: scripts/release-files.sh "${{ github.ref_type == 'tag' && github.ref_name || 'HEAD' }}"
       - uses: actions/upload-artifact@v7
         with:
@@ -81,7 +89,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq flatpak librsvg2-common # checks the icon
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.gnome.Platform//51
-          mkdir licenses && cp LICENSE target/licenses/* licenses/
+          mkdir licenses && cp LICENSE target/files/*/{THIRD-PARTY-LICENSES*.txt,COPYRIGHT-library.html} licenses/
           sudo chown -R "$USER" target
           packaging/linux/flatpak.sh target/{release/uxcast,gui/release/uxcast-gui} licenses target/packages
           flatpak install --user -y --noninteractive --bundle target/packages/*.flatpak
@@ -115,6 +123,14 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+      - name: The window
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $options = '--locked', '--manifest-path', 'gui/Cargo.toml', '--target-dir', 'target'
+          cargo clippy @options --all-targets -- -D warnings
+          cargo test @options
+          cargo build @options --release
       - name: Install Inno Setup
         env:
           GH_TOKEN: ${{ github.token }}

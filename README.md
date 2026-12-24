@@ -69,7 +69,8 @@ second, and leave `-h265` off.
 Packages for x64 and ARM64 are on the
 [releases page](https://github.com/stsichler/UxCast/releases):
 
-- **Windows 11:** `uxcast-…-setup.exe`. Then open a new terminal.
+- **Windows 11:** `uxcast-…-setup.exe`. Then start UxCast in the Start menu, or use
+  `uxcast` in a new terminal.
   It is not signed yet, so Windows may warn: *More info*, *Run anyway*.
 - **Debian 12, Ubuntu 24.04 or newer:** `sudo apt install ./uxcast_….deb`
 - **Fedora:** `sudo dnf install ./uxcast-….rpm`

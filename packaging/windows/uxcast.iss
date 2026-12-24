@@ -1,6 +1,6 @@
 ; Windows installer, for Inno Setup 6.7. From the root of the repository:
 ;   iscc /DArch=x64 packaging\windows\uxcast.iss
-; Arch: x64 or arm64. Program: the executable. Licenses: folder with the license
+; Arch: x64 or arm64. Program, Window: the executables. Licenses: folder with the license
 ; texts that scripts/release-files.sh creates; needed for a release.
 
 #ifndef Arch
@@ -9,6 +9,9 @@
 #define Root SourcePath + "..\..\"
 #ifndef Program
   #define Program "target\release\uxcast.exe"
+#endif
+#ifndef Window
+  #define Window "target\release\uxcast-gui.exe"
 #endif
 #define Version ReadIni(Root + "Cargo.toml", "package", "version")
 #if Version == ""
@@ -59,41 +62,49 @@ en.RuntimeText=UxCast needs it. Setup downloads and installs it from Microsoft.
 de.RuntimeText=UxCast braucht sie. Setup lädt sie von Microsoft und installiert sie.
 en.RuntimeFailed=The Visual C++ runtime from Microsoft could not be installed (%1).%n%nInstall it yourself, then start this setup again:%n%2
 de.RuntimeFailed=Die Visual-C++-Laufzeit von Microsoft konnte nicht installiert werden (%1).%n%nBitte selbst installieren und dieses Setup dann neu starten:%n%2
-en.Finished=Open a new terminal and type:%n%n    uxcast cast
-de.Finished=Ein neues Terminal öffnen und eingeben:%n%n    uxcast cast
+en.Finished=UxCast is in the Start menu. Or open a new terminal and type:%n%n    uxcast cast
+de.Finished=UxCast ist im Startmenü. Oder ein neues Terminal öffnen und eingeben:%n%n    uxcast cast
 fr.RuntimeTitle=Bibliothèque d’exécution Visual C++
 fr.RuntimeText=UxCast en a besoin. Le programme d’installation la télécharge auprès de Microsoft et l’installe.
 fr.RuntimeFailed=La bibliothèque d’exécution Visual C++ de Microsoft n’a pas pu être installée (%1).%n%nInstallez-la vous-même, puis relancez ce programme d’installation :%n%2
-fr.Finished=Ouvrez un nouveau terminal et tapez :%n%n    uxcast cast
+fr.Finished=UxCast se trouve dans le menu Démarrer. Ou ouvrez un nouveau terminal et tapez :%n%n    uxcast cast
 es.RuntimeTitle=Entorno de ejecución de Visual C++
 es.RuntimeText=UxCast lo necesita. El instalador lo descarga de Microsoft y lo instala.
 es.RuntimeFailed=No se pudo instalar el entorno de ejecución de Visual C++ de Microsoft (%1).%n%nInstálelo usted mismo y vuelva a iniciar este instalador:%n%2
-es.Finished=Abra un terminal nuevo y escriba:%n%n    uxcast cast
+es.Finished=UxCast está en el menú Inicio. O abra un terminal nuevo y escriba:%n%n    uxcast cast
 it.RuntimeTitle=Runtime di Visual C++
 it.RuntimeText=UxCast ne ha bisogno. Il programma di installazione lo scarica da Microsoft e lo installa.
 it.RuntimeFailed=Impossibile installare il runtime di Visual C++ di Microsoft (%1).%n%nInstallarlo manualmente, poi riavviare questa installazione:%n%2
-it.Finished=Aprire un nuovo terminale e digitare:%n%n    uxcast cast
+it.Finished=UxCast è nel menu Start. Oppure aprire un nuovo terminale e digitare:%n%n    uxcast cast
 nl.RuntimeTitle=Visual C++-runtime
 nl.RuntimeText=UxCast heeft deze nodig. Setup downloadt en installeert deze van Microsoft.
 nl.RuntimeFailed=De Visual C++-runtime van Microsoft kon niet worden geïnstalleerd (%1).%n%nInstalleer deze zelf en start deze setup daarna opnieuw:%n%2
-nl.Finished=Open een nieuwe terminal en typ:%n%n    uxcast cast
+nl.Finished=UxCast staat in het Startmenu. Of open een nieuwe terminal en typ:%n%n    uxcast cast
 pl.RuntimeTitle=Środowisko uruchomieniowe Visual C++
 pl.RuntimeText=UxCast go potrzebuje. Instalator pobierze je od firmy Microsoft i zainstaluje.
 pl.RuntimeFailed=Nie udało się zainstalować środowiska uruchomieniowego Visual C++ firmy Microsoft (%1).%n%nZainstaluj je samodzielnie, a potem uruchom ten instalator ponownie:%n%2
-pl.Finished=Otwórz nowy terminal i wpisz:%n%n    uxcast cast
+pl.Finished=UxCast jest w menu Start. Możesz też otworzyć nowy terminal i wpisać:%n%n    uxcast cast
 ptbr.RuntimeTitle=Runtime do Visual C++
 ptbr.RuntimeText=O UxCast precisa dele. O instalador o baixa da Microsoft e o instala.
 ptbr.RuntimeFailed=Não foi possível instalar o runtime do Visual C++ da Microsoft (%1).%n%nInstale-o você mesmo e inicie este instalador novamente:%n%2
-ptbr.Finished=Abra um novo terminal e digite:%n%n    uxcast cast
+ptbr.Finished=O UxCast está no menu Iniciar. Ou abra um novo terminal e digite:%n%n    uxcast cast
 
 [Files]
 Source: "{#Program}"; DestDir: "{app}"; DestName: "uxcast.exe"; Flags: ignoreversion
+Source: "{#Window}"; DestDir: "{app}"; DestName: "uxcast-gui.exe"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}"
 Source: "LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 #ifdef Licenses
 Source: "{#Licenses}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"
+Source: "{#Licenses}\THIRD-PARTY-LICENSES-gui.txt"; DestDir: "{app}"
 Source: "{#Licenses}\COPYRIGHT-library.html"; DestDir: "{app}"
 #endif
+
+[Icons]
+Name: "{autoprograms}\UxCast"; Filename: "{app}\uxcast-gui.exe"
+
+[Run]
+Filename: "{app}\uxcast-gui.exe"; Description: "{cm:LaunchProgram,UxCast}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 const

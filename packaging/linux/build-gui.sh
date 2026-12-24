@@ -9,7 +9,8 @@ licenses=${1:?usage: $0 LICENSES}
 # Not `target`: build.sh may run at the same time
 export CARGO_TARGET_DIR=$PWD/target/gui
 mkdir -p target/gui/licenses target/packages
-cp "$licenses/THIRD-PARTY-LICENSES.txt" "$licenses/COPYRIGHT-library.html" target/gui/licenses/
+cp "$licenses/THIRD-PARTY-LICENSES-gui.txt" target/gui/licenses/THIRD-PARTY-LICENSES.txt
+cp "$licenses/COPYRIGHT-library.html" target/gui/licenses/
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq

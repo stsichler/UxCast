@@ -14,7 +14,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 git archive HEAD | tar -x -C "$tmp"
 mkdir "$tmp/files"
-for f in THIRD-PARTY-LICENSES.txt COPYRIGHT-library.html; do
+for f in THIRD-PARTY-LICENSES{,-gui}.txt COPYRIGHT-library.html; do
     echo "Left out: package built for a test" >"$tmp/files/$f"
 done
 # The files belong to root in the container, so hand them over at the end
