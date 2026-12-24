@@ -1,18 +1,18 @@
 //! The window: one page to choose, one while sharing.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::glib::object::Cast as _; // the prelude's, which `cli::Cast` hides
 use gtk::{gio, glib};
 
+use crate::APP_ID;
 use crate::choices::{Choice, choices};
-use crate::cli::{self, Cast, Event, Reason, Receiver};
-use crate::dialogs;
-use crate::i18n::{tr, tr_with};
+use crate::cli::{self, Receiver};
+use crate::i18n::tr;
+use crate::share::{Question, Running, View, share};
 
-pub const APP_ID: &str = "io.github.stsichler.UxCast";
+use super::dialogs;
 
 /// Pause between two searches for receivers, in seconds.
 const PAUSE: u32 = 2;
@@ -45,9 +45,7 @@ struct Ui {
     start: gtk::Button,
     status: adw::StatusPage,
     stop: gtk::Button,
-    /// Stops the running cast.
-    stopper: RefCell<Option<Box<dyn Fn()>>>,
-    stopped_here: Cell<bool>,
+    running: Running,
 }
 
 pub fn open(app: &adw::Application) {
@@ -153,8 +151,7 @@ impl Ui {
             start,
             status,
             stop,
-            stopper: RefCell::default(),
-            stopped_here: Cell::new(false),
+            running: Running::default(),
         })
     }
 
@@ -166,11 +163,8 @@ impl Ui {
         });
         let ui = Rc::clone(self);
         self.stop.connect_clicked(move |_| {
-            ui.stopped_here.set(true);
             ui.stop.set_sensitive(false);
-            if let Some(stop) = &*ui.stopper.borrow() {
-                stop();
-            }
+            ui.running.stop();
         });
         // Other windows may have come and gone while this one was in the back
         let ui = Rc::clone(self);
@@ -300,112 +294,44 @@ impl Ui {
         if !self.sound.is_active() {
             args.push("--no-audio".into());
         }
-        let cast = match Cast::start(&name, &args) {
-            Ok(cast) => cast,
-            Err(e) => return dialogs::error(&self.window, tr("Cannot share"), &e),
-        };
-        self.stopped_here.set(false);
-        self.stopper.replace(Some(Box::new(cast.stopper())));
-        self.stop.set_sensitive(true);
-        self.stop.set_label(tr("Cancel"));
-        self.status.set_title(&glib::markup_escape_text(&tr_with(
-            "Connecting to {name}…",
-            &[("name", &name)],
-        )));
-        self.status.set_description(None);
-        self.pages.set_visible_child_name(SHARE);
+        share(self, &self.running, &name, &args).await;
+    }
+}
 
-        let end = self.follow(&cast, &name).await;
-        self.stopper.replace(None);
-        drop(cast);
+impl View for Ui {
+    fn show_sharing(&self, title: &str, stop: &str) {
+        self.status.set_title(&glib::markup_escape_text(title));
+        self.stop.set_label(stop);
+        if self.pages.visible_child_name().as_deref() != Some(SHARE) {
+            self.stop.set_sensitive(true);
+            self.pages.set_visible_child_name(SHARE);
+        }
+    }
+
+    fn show_notes(&self, notes: &str) {
+        let text = (!notes.is_empty()).then(|| glib::markup_escape_text(notes));
+        self.status.set_description(text.as_deref());
+    }
+
+    fn show_choices(&self) {
         self.pages.set_visible_child_name(CHOOSE);
-        self.show_end(&name, end).await;
     }
 
-    /// Show what the cast tells and answer its questions, until it ends.
-    async fn follow(&self, cast: &Cast, name: &str) -> End {
-        let mut end = End::Unknown;
-        let mut wrong_pin = false;
-        let mut notes = Vec::new();
-        while let Some(event) = cast.next().await {
-            match event {
-                Event::AskTrust { key, known_as } => {
-                    let yes = dialogs::trust(&self.window, name, &key, known_as.as_deref()).await;
-                    self.stopped_here.set(self.stopped_here.get() || !yes);
-                    cast.answer(if yes { "yes" } else { "no" });
-                }
-                Event::AskPin => match dialogs::pin(&self.window, name, wrong_pin).await {
-                    Some(pin) => cast.answer(&pin),
-                    None => {
-                        self.stopped_here.set(true);
-                        cast.stopper()();
-                    }
-                },
-                Event::WrongPin => wrong_pin = true,
-                Event::KeyChanged { key } => end = End::KeyChanged(key),
-                Event::Video { codec, encoder } => {
-                    notes.insert(0, format!("{codec} ({encoder})"));
-                    self.show_notes(&notes);
-                }
-                Event::Streaming => {
-                    self.status.set_title(&glib::markup_escape_text(&tr_with(
-                        "Sharing with {name}",
-                        &[("name", name)],
-                    )));
-                    self.stop.set_label(tr("Stop"));
-                }
-                Event::Stopping { reason } => end = End::Stopped(reason),
-                Event::Warning { message } => {
-                    if !notes.contains(&message) {
-                        notes.push(message);
-                        self.show_notes(&notes);
-                    }
-                }
-                // It follows `KeyChanged`, too, which gets its own dialog
-                Event::Error { message } if !matches!(end, End::KeyChanged(_)) => {
-                    end = End::Failed(message);
-                }
-                Event::Error { .. } | Event::Other => {}
-            }
-        }
-        end
-    }
-
-    fn show_notes(&self, notes: &[String]) {
-        let text = glib::markup_escape_text(&notes.join("\n\n"));
-        self.status.set_description(Some(&text));
-    }
-
-    async fn show_end(&self, name: &str, end: End) {
-        if self.stopped_here.get() {
-            return;
-        }
-        match end {
-            End::Stopped(Reason::Desktop) => {
-                self.toast(tr("Sharing was ended on the desktop"));
-            }
-            End::Stopped(Reason::Other) => {}
-            End::KeyChanged(key) => {
-                if dialogs::key_changed(&self.window, name, &key).await {
-                    if let Err(e) = cli::run(&["forget", "--", name]).await {
-                        dialogs::error(&self.window, tr("Cannot forget the key"), &e);
-                    }
-                }
-            }
-            End::Failed(message) => dialogs::error(&self.window, tr("Sharing failed"), &message),
-            End::Unknown => {
-                dialogs::error(
-                    &self.window,
-                    tr("Sharing failed"),
-                    tr("uxcast ended unexpectedly."),
-                );
-            }
-        }
-    }
-
-    fn toast(&self, text: &str) {
+    fn tell(&self, text: &str) {
         let toast = adw::Toast::builder().title(text).use_markup(false);
         self.toasts.add_toast(toast.build());
+    }
+
+    fn error(&self, heading: &str, message: &str) {
+        dialogs::error(&self.window, heading, message);
+    }
+
+    async fn ask(&self, question: Question<'_>) -> bool {
+        dialogs::ask(&self.window, &question).await
+    }
+
+    async fn ask_pin(&self, heading: &str, text: &str) -> Option<String> {
+        dialogs::pin(&self.window, heading, text).await
     }
 }
 
@@ -426,14 +352,6 @@ fn whole_labels() -> gtk::SignalListItemFactory {
         }
     });
     factory
-}
-
-/// Why sharing has ended.
-enum End {
-    Stopped(Reason),
-    KeyChanged(String),
-    Failed(String),
-    Unknown,
 }
 
 fn about_dialog() -> adw::AboutDialog {

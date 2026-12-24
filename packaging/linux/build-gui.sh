@@ -7,7 +7,7 @@ set -euo pipefail
 
 licenses=${1:?usage: $0 LICENSES}
 # Not `target`: build.sh may run at the same time
-export CARGO_TARGET_DIR=target/gui
+export CARGO_TARGET_DIR=$PWD/target/gui
 mkdir -p target/gui/licenses target/packages
 cp "$licenses/THIRD-PARTY-LICENSES.txt" "$licenses/COPYRIGHT-library.html" target/gui/licenses/
 
@@ -23,7 +23,7 @@ cargo install --quiet --locked cargo-generate-rpm --version 0.21.1
 export PATH=$HOME/.cargo/bin:$PATH
 desktop-file-validate data/*.desktop
 appstreamcli validate --no-net data/*.metainfo.xml
-cargo test --locked -p uxcast-gui
-cargo deb --locked -p uxcast-gui --output target/packages/
-strip target/gui/release/uxcast-gui
-cargo generate-rpm -p gui/linux --output target/packages/
+cd gui
+cargo test --locked
+cargo deb --locked --output ../target/packages/
+cargo generate-rpm --output ../target/packages/

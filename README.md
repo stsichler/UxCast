@@ -128,9 +128,15 @@ Needs Rust 1.85 or newer, and:
 cargo build --release    # creates target/release/uxcast
 ```
 
-The window for Linux, `uxcast-gui`, also needs GTK 4 and libadwaita 1.5 or newer
-(`libadwaita-1-dev`): `cargo build --release -p uxcast-gui`. It starts the `uxcast` next
-to it, else the one in `PATH`.
+The window, `uxcast-gui`, starts the `uxcast` next to it, else the one in `PATH`:
+
+```sh
+cargo build --release --manifest-path gui/Cargo.toml --target-dir target
+```
+
+- Windows: made with [Slint](https://slint.dev/), needs Rust 1.95.
+- Linux: made with GTK 4 and libadwaita 1.5 or newer (`libadwaita-1-dev`), or with Slint:
+  add `--no-default-features --features slint`.
 
 `packaging/linux/local.sh` builds packages to try (`.deb`, `.rpm`, Flatpak; needs Docker).
 

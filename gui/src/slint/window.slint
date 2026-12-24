@@ -1,0 +1,331 @@
+// The window: one page to choose, one while sharing, and a dialog above them.
+
+import { Button, ComboBox, LineEdit, Palette, RadioGroup, ScrollView, Spinner, Switch } from "std-widgets.slint";
+
+/// Set once at the start, in the user's language.
+export global Texts {
+    in property <string> what;
+    in property <string> source;
+    in property <string> sound;
+    in property <string> where-to;
+    in property <string> share;
+    in property <string> cancel;
+    in property <string> close;
+    in property <string> about;
+}
+
+export struct Entry {
+    name: string,
+    chosen: bool,
+}
+
+export struct DialogContent {
+    /// Another one for each dialog: they follow each other in the same element.
+    number: int,
+    heading: string,
+    text: string,
+    /// A key to compare.
+    key: string,
+    /// Ask for a PIN.
+    pin: bool,
+    /// Button to agree; without it there is only one to close.
+    yes: string,
+    careful: bool,
+}
+
+component Heading inherits Text {
+    font-weight: 600;
+    accessible-role: text;
+}
+
+component Card inherits Rectangle {
+    background: Palette.control-background;
+    border-width: 1px;
+    // Palette.border is too strong in the light scheme
+    border-color: Palette.color-scheme == ColorScheme.dark ? #ffffff14 : #0000001a;
+    border-radius: 6px;
+}
+
+component Dialog inherits Rectangle {
+    in property <DialogContent> content;
+    callback answered(bool, string);
+
+    background: #00000080;
+
+    // Nothing behind it reacts
+    TouchArea { }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.answered(false, "");
+                return accept;
+            }
+            if (event.text == Key.Return && content.yes == "") {
+                root.answered(true, "");
+                return accept;
+            }
+            // The page behind must not get the focus
+            return event.text == Key.Tab ? reject : accept;
+        }
+
+        Rectangle {
+            width: min(parent.width - 32px, 400px);
+            height: min(parent.height - 32px, box.preferred-height);
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Palette.border;
+            border-radius: 8px;
+
+            box := VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                Text {
+                    text: content.heading;
+                    font-size: 18px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    preferred-height: message.preferred-height;
+                    message := Text {
+                        width: parent.visible-width;
+                        text: content.text;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if content.key != "": TextInput {
+                    text: content.key;
+                    read-only: true;
+                    single-line: false;
+                    font-family: Platform.os == OperatingSystemType.windows ? "Consolas" : "DejaVu Sans Mono";
+                    font-size: 13px;
+                    color: Palette.foreground;
+                    horizontal-alignment: center;
+                }
+
+                if content.pin: LineEdit {
+                    property <int> number: content.number;
+                    changed number => {
+                        self.text = "";
+                        box.pin = "";
+                        self.focus();
+                    }
+                    init => { self.focus(); }
+                    edited(text) => { box.pin = text; }
+                    accepted(text) => { root.answered(true, text); }
+                }
+
+                property <string> pin;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button {
+                        text: content.yes == "" ? Texts.close : Texts.cancel;
+                        clicked => { root.answered(false, ""); }
+                    }
+                    if content.yes != "": Button {
+                        text: content.yes;
+                        primary: !content.careful;
+                        enabled: !content.pin || box.pin != "";
+                        clicked => { root.answered(true, box.pin); }
+                    }
+                }
+            }
+        }
+    }
+
+    property <int> number: content.number;
+    changed number => {
+        if (!content.pin) {
+            scope.focus();
+        }
+    }
+    init => {
+        if (!content.pin) {
+            scope.focus();
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    in property <[string]> sources;
+    in-out property <int> source;
+    in-out property <bool> sound: true;
+
+    in property <[Entry]> receivers;
+    /// Name of the chosen one.
+    in-out property <string> receiver;
+    // Shown while there are no receivers
+    in property <string> none-title;
+    in property <string> none-text;
+    /// Goes away by itself.
+    in property <string> message;
+
+    in property <bool> sharing;
+    in property <string> status;
+    in property <string> notes;
+    in property <string> stop-label;
+    in-out property <bool> stopping;
+
+    in property <bool> asking;
+    in property <DialogContent> dialog;
+
+    callback share();
+    callback stop();
+    callback about();
+    callback answered(bool, string);
+
+    title: "UxCast";
+    icon: @image-url("../../../data/uxcast.svg");
+    preferred-width: 440px;
+    preferred-height: 520px;
+    min-width: 340px;
+    min-height: 400px;
+
+    if !root.sharing: VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+
+        Heading { text: Texts.what; }
+        Card {
+            VerticalLayout {
+                padding: 14px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: Texts.source;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        accessible-label: Texts.source;
+                        model: root.sources;
+                        current-index <=> root.source;
+                    }
+                }
+                Switch {
+                    text: Texts.sound;
+                    checked <=> root.sound;
+                }
+            }
+        }
+
+        Rectangle { height: 4px; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+            Heading {
+                text: Texts.where-to;
+                vertical-alignment: center;
+            }
+            Spinner {
+                width: 16px;
+                height: 16px;
+                indeterminate: true;
+            }
+        }
+        Card {
+            vertical-stretch: 1;
+            if root.receivers.length == 0: VerticalLayout {
+                padding: 14px;
+                spacing: 4px;
+                alignment: start;
+                Text {
+                    text: root.none-title;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.none-text;
+                    wrap: word-wrap;
+                    opacity: 0.7;
+                }
+            }
+            if root.receivers.length > 0: ScrollView {
+                VerticalLayout {
+                    padding: 14px;
+                    alignment: start;
+                    RadioGroup {
+                        selected(name) => { root.receiver = name; }
+                        for entry in root.receivers: RadioButton {
+                            text: entry.name;
+                            checked <=> entry.chosen;
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: root.message;
+            visible: root.message != "";
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: space-between;
+            Button {
+                text: Texts.about;
+                clicked => { root.about(); }
+            }
+            Button {
+                text: Texts.share;
+                primary: true;
+                min-width: 120px;
+                enabled: root.receiver != "";
+                clicked => { root.share(); }
+            }
+        }
+    }
+
+    if root.sharing: VerticalLayout {
+        padding: 24px;
+        spacing: 16px;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 96px;
+                height: 96px;
+            }
+        }
+        Text {
+            text: root.status;
+            font-size: 20px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.notes;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Button {
+                text: root.stop-label;
+                min-width: 120px;
+                enabled: !root.stopping;
+                clicked => {
+                    root.stopping = true;
+                    root.stop();
+                }
+            }
+        }
+    }
+
+    if root.asking: Dialog {
+        width: 100%;
+        height: 100%;
+        content: root.dialog;
+        answered(yes, text) => { root.answered(yes, text); }
+    }
+}

@@ -7,8 +7,6 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use gtk::glib;
-
 macro_rules! languages {
     ($($name:literal),* $(,)?) => {
         &[$(($name, include_str!(concat!("../po/", $name, ".po")))),*]
@@ -25,11 +23,72 @@ type Texts = HashMap<String, String>;
 pub fn tr(text: &'static str) -> &'static str {
     static TEXTS: OnceLock<Texts> = OnceLock::new();
     let texts = TEXTS.get_or_init(|| {
-        let wanted = glib::language_names();
-        let file = choose(wanted.iter().map(|name| name.as_str()));
+        // Tests expect English
+        let wanted = if cfg!(test) { Vec::new() } else { wanted() };
+        let file = choose(wanted.iter().map(String::as_str));
         file.map(parse).unwrap_or_default()
     });
     texts.get(text).map_or(text, String::as_str)
+}
+
+/// The languages the user wants, best first, as `de_AT`, `de`.
+#[cfg(not(any(windows, slint_window)))]
+fn wanted() -> Vec<String> {
+    let names = gtk::glib::language_names();
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+/// The languages the user wants, best first, as `de_AT`, `de`.
+#[cfg(all(slint_window, not(windows)))]
+fn wanted() -> Vec<String> {
+    let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(set);
+    let locale = locale.unwrap_or("C".into());
+    // As gettext does: LANGUAGE only counts if there is a locale at all
+    let list = set("LANGUAGE").filter(|_| !matches!(&*locale, "C" | "POSIX" | "C.UTF-8"));
+    with_general(list.unwrap_or(locale).split(':'))
+}
+
+/// The languages the user wants, best first, as `de_AT`, `de`.
+#[cfg(windows)]
+fn wanted() -> Vec<String> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+
+    let (mut count, mut length) = (0, 0);
+    // SAFETY: without a buffer it only tells the length needed
+    unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, null_mut(), &mut length);
+    }
+    let mut names = vec![0; length as usize];
+    // SAFETY: the buffer has the length given
+    let ok = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            names.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if ok == 0 {
+        return Vec::new();
+    }
+    let names = String::from_utf16_lossy(&names).replace('-', "_");
+    with_general(names.split('\0'))
+}
+
+/// `de_AT.UTF-8` as `de_AT` and `de`.
+#[cfg(any(slint_window, test))]
+fn with_general<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut all = Vec::new();
+    for name in names.filter(|name| !name.is_empty()) {
+        let name = name.split(['.', '@']).next().unwrap_or(name);
+        all.push(name.to_owned());
+        if let Some((general, _)) = name.split_once('_') {
+            all.push(general.to_owned());
+        }
+    }
+    all
 }
 
 /// Like [`tr`], with values for the `{names}` in the text.
@@ -118,8 +177,10 @@ mod tests {
         let sources = [
             include_str!("choices.rs"),
             include_str!("cli.rs"),
-            include_str!("dialogs.rs"),
-            include_str!("window.rs"),
+            include_str!("share.rs"),
+            include_str!("gtk/dialogs.rs"),
+            include_str!("gtk/window.rs"),
+            include_str!("slint/mod.rs"),
         ];
         let mut used = BTreeSet::new();
         for source in sources {
@@ -170,6 +231,13 @@ mod tests {
         assert_eq!(choose(&["sv", "fr", "C"]), file("fr"));
         assert_eq!(choose(&["en_GB", "en", "de", "C"]), None);
         assert_eq!(choose(&["zh_TW", "zh", "C"]), None);
+    }
+
+    #[test]
+    fn general_languages() {
+        let all = |names: &[&str]| with_general(names.iter().copied());
+        assert_eq!(all(&["de_AT.UTF-8", "fr", ""]), ["de_AT", "de", "fr"]);
+        assert_eq!(all(&["C.UTF-8"]), ["C"]);
     }
 
     #[test]

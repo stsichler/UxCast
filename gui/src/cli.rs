@@ -1,10 +1,17 @@
 //! The program `uxcast`, which does all the work: its lists and the events of
 //! `uxcast cast --json` (see `src/status.rs` there).
 
-use std::ffi::{OsStr, OsString};
+use std::cell::RefCell;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
 
-use gtk::gio::{self, prelude::*};
-use gtk::glib;
+use futures_channel::{mpsc, oneshot};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -12,6 +19,9 @@ use crate::i18n::{tr, tr_with};
 
 /// Seconds to listen for receivers, each time.
 const SCAN_SECONDS: &str = "3";
+
+/// How long a cast may take to end by itself while it is not streaming yet.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Receiver {
@@ -83,34 +93,42 @@ pub enum Reason {
 
 /// `uxcast` next to this program, else the one in `PATH`.
 fn program() -> OsString {
+    let name = format!("uxcast{}", std::env::consts::EXE_SUFFIX);
     std::env::current_exe()
         .ok()
-        .map(|own| own.with_file_name("uxcast"))
+        .map(|own| own.with_file_name(&name))
         .filter(|p| p.is_file())
-        .map_or("uxcast".into(), Into::into)
+        .map_or(name.into(), Into::into)
 }
 
-fn start(args: &[&str], flags: gio::SubprocessFlags) -> Result<gio::Subprocess, String> {
-    let program = program();
-    let mut all = vec![program.as_os_str()];
-    all.extend(args.iter().map(OsStr::new));
-    gio::Subprocess::newv(&all, flags)
-        .map_err(|e| tr_with("Cannot start uxcast: {error}", &[("error", e.message())]))
+fn command(args: &[&str]) -> Command {
+    let mut command = Command::new(program());
+    command.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+fn cannot_start(e: &std::io::Error) -> String {
+    tr_with("Cannot start uxcast: {error}", &[("error", &e.to_string())])
 }
 
 /// Run `uxcast` to the end; returns what it prints.
 pub async fn run(args: &[&str]) -> Result<String, String> {
-    let pipes = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE;
-    let process = start(args, pipes)?;
-    let text = |t: Option<glib::GString>| t.map(String::from).unwrap_or_default();
-    let (out, err) = process
-        .communicate_utf8_future(None)
-        .await
-        .map_err(|e| e.message().to_string())?;
-    if process.is_successful() {
-        Ok(text(out))
+    let mut command = command(args);
+    command.stdin(Stdio::null());
+    let (done, result) = oneshot::channel();
+    thread::spawn(move || done.send(command.output()));
+    let output = result.await.map_err(|e| e.to_string())?;
+    let output = output.map_err(|e| cannot_start(&e))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into())
     } else {
-        Err(first_error(&text(err)))
+        Err(first_error(&String::from_utf8_lossy(&output.stderr)))
     }
 }
 
@@ -140,8 +158,16 @@ pub async fn sources() -> Result<Sources, String> {
 /// A running cast. It ends when this is dropped, or this program ends: that
 /// closes its standard input.
 pub struct Cast {
-    process: gio::Subprocess,
-    events: gio::DataInputStream,
+    stopper: Stopper,
+    events: mpsc::UnboundedReceiver<Event>,
+}
+
+/// For stopping a cast from elsewhere, at any time.
+#[derive(Clone)]
+pub struct Stopper {
+    input: Rc<RefCell<Option<ChildStdin>>>,
+    process: Arc<Mutex<Child>>,
+    streaming: Arc<AtomicBool>,
 }
 
 impl Cast {
@@ -149,37 +175,79 @@ impl Cast {
         let mut all = vec!["cast", "--json"];
         all.extend(args.iter().map(String::as_str));
         all.extend(["--", receiver]);
-        let pipes = gio::SubprocessFlags::STDIN_PIPE | gio::SubprocessFlags::STDOUT_PIPE;
-        let process = start(&all, pipes)?;
-        let out = process.stdout_pipe().ok_or("no output of uxcast")?;
-        Ok(Self {
-            events: gio::DataInputStream::new(&out),
-            process,
-        })
+        let mut command = command(&all);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        if cfg!(windows) {
+            command.stderr(Stdio::null()); // there is no terminal
+        }
+        let mut process = command.spawn().map_err(|e| cannot_start(&e))?;
+        let input = process.stdin.take();
+        let output = process.stdout.take().ok_or("no output of uxcast")?;
+        let stopper = Stopper {
+            input: Rc::new(RefCell::new(input)),
+            process: Arc::new(Mutex::new(process)),
+            streaming: Arc::default(),
+        };
+        let (sender, events) = mpsc::unbounded();
+        let process = Arc::clone(&stopper.process);
+        let streaming = Arc::clone(&stopper.streaming);
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                let Ok(line) = line else { break };
+                // A line this version does not understand does no harm
+                let event = serde_json::from_str(&line).unwrap_or(Event::Other);
+                if event == Event::Streaming {
+                    streaming.store(true, Ordering::Relaxed);
+                }
+                // Read on if nobody listens: the cast must not get stuck
+                let _ = sender.unbounded_send(event);
+            }
+            let _ = lock(&process).wait();
+        });
+        Ok(Self { stopper, events })
     }
 
     /// The next event; `None` when the cast has ended.
-    pub async fn next(&self) -> Option<Event> {
-        let line = self.events.read_line_utf8_future(glib::Priority::DEFAULT);
-        let line = line.await.ok()??;
-        // A line this version does not understand does no harm
-        Some(serde_json::from_str(&line).unwrap_or(Event::Other))
+    pub async fn next(&mut self) -> Option<Event> {
+        self.events.recv().await.ok()
     }
 
     /// Answer a question. If the cast has ended meanwhile, `next` tells.
     pub fn answer(&self, answer: &str) {
-        if let Some(pipe) = self.process.stdin_pipe() {
-            let line = format!("{answer}\n");
-            let _ = pipe.write_all(line.as_bytes(), gio::Cancellable::NONE);
+        if let Some(input) = &mut *self.stopper.input.borrow_mut() {
+            let _ = writeln!(input, "{answer}");
         }
     }
 
-    /// For stopping it from elsewhere, at any time.
-    pub fn stopper(&self) -> impl Fn() + 'static {
-        const SIGTERM: i32 = 15;
-        let process = self.process.clone();
-        move || process.send_signal(SIGTERM)
+    pub fn stopper(&self) -> Stopper {
+        self.stopper.clone()
     }
+}
+
+impl Drop for Cast {
+    fn drop(&mut self) {
+        self.stopper.stop();
+    }
+}
+
+impl Stopper {
+    pub fn stop(&self) {
+        if self.input.take().is_none() {
+            return; // done before
+        }
+        // Only a cast that is connected watches its input
+        if !self.streaming.load(Ordering::Relaxed) {
+            let process = Arc::clone(&self.process);
+            thread::spawn(move || {
+                thread::sleep(PATIENCE);
+                let _ = lock(&process).kill(); // harmless if it has ended
+            });
+        }
+    }
+}
+
+fn lock(process: &Mutex<Child>) -> std::sync::MutexGuard<'_, Child> {
+    process.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
