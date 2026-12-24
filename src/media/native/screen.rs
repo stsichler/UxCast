@@ -15,6 +15,16 @@ use crate::media::monitors::Handle;
 /// How long to wait for the first picture of the screen, in ms.
 const FIRST_PICTURE_MS: u32 = 500;
 
+/// How the newest picture differs from the last one, apart from its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Nothing,
+    /// Another part of the same texture counts.
+    Size,
+    /// It is in another texture.
+    Picture,
+}
+
 /// A Direct3D 11 device.
 pub struct Device {
     pub device: ID3D11Device,
@@ -68,6 +78,11 @@ impl Device {
         }
     }
 
+    /// A device of the adapter that has this monitor; `None`: the primary one.
+    pub fn of_monitor(monitor: Option<Handle>) -> Result<Self> {
+        Self::new(&find_output(monitor)?.0)
+    }
+
     /// A device of the first adapter, which normally has the main screen.
     pub fn first() -> Result<Self> {
         let adapters = adapters()?;
@@ -111,7 +126,7 @@ impl Device {
     /// A picture (BGRA) of `size` with these pixels.
     pub fn picture(&self, size: (u32, u32), pixels: &[u8]) -> Result<ID3D11Texture2D> {
         assert_eq!(pixels.len(), (size.0 * size.1 * 4) as usize);
-        let picture = self.texture(&picture_desc(size))?;
+        let picture = self.empty_picture(size)?;
         let data = pixels.as_ptr().cast();
         // SAFETY: the data fits the texture
         unsafe {
@@ -119,6 +134,11 @@ impl Device {
                 .UpdateSubresource(&picture, 0, None, data, size.0 * 4, 0)
         };
         Ok(picture)
+    }
+
+    /// A picture (BGRA) of `size` with undefined content.
+    pub fn empty_picture(&self, size: (u32, u32)) -> Result<ID3D11Texture2D> {
+        self.texture(&picture_desc(size))
     }
 
     /// The bytes of a picture (BGRA or one byte per pixel).
@@ -295,9 +315,8 @@ impl Screen {
         &self.pictures.shown
     }
 
-    /// Take the newest picture, waiting up to `wait_ms` for one. Returns
-    /// whether the screen changed its size (then `picture` is a new texture).
-    pub fn update(&mut self, device: &Device, wait_ms: u32) -> Result<bool> {
+    /// Take the newest picture, waiting up to `wait_ms` for one.
+    pub fn update(&mut self, device: &Device, wait_ms: u32) -> Result<Change> {
         if self.duplication.is_none() {
             return self.reopen(device);
         }
@@ -308,7 +327,9 @@ impl Screen {
                 self.duplication = None;
                 self.reopen(device)
             }
-            result => result.context("cannot capture the screen").map(|()| false),
+            result => result
+                .context("cannot capture the screen")
+                .map(|()| Change::Nothing),
         }
     }
 
@@ -340,20 +361,20 @@ impl Screen {
 
     /// Capture again after losing access; keeps the last picture while that
     /// fails (e.g. on the secure desktop).
-    fn reopen(&mut self, device: &Device) -> Result<bool> {
+    fn reopen(&mut self, device: &Device) -> Result<Change> {
         let Ok(duplication) = duplicate(&self.output, device) else {
-            return Ok(false);
+            return Ok(Change::Nothing);
         };
         // SAFETY: plain values
         let desc = unsafe { duplication.GetDesc() };
         let size = (desc.ModeDesc.Width, desc.ModeDesc.Height);
         self.duplication = Some(duplication);
         if size == self.size {
-            return Ok(false);
+            return Ok(Change::Nothing);
         }
         self.pictures = Pictures::new(device, size)?;
         self.size = size;
-        Ok(true)
+        Ok(Change::Picture)
     }
 }
 

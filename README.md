@@ -45,9 +45,8 @@ second, and leave `-h265` off.
 
 ## Features
 
-- Screen: X11, Wayland (via the desktop's ScreenCast portal) or the primary
-  monitor on Windows; on Linux also a single monitor or window, which may change
-  its size meanwhile.
+- Screen: X11, Wayland (via the desktop's ScreenCast portal) or Windows; also a
+  single monitor or window, which may change its size meanwhile.
 - Scaled to the output size with black bars. Without bars: `--zoom fill` cuts off
   the edges (good for films on a 16:10 screen), `--zoom stretch` distorts the picture.
 - Sound: whatever the default output plays (PulseAudio, PipeWire or
@@ -147,12 +146,13 @@ x264 and OpenH264; releases leave them out because of patents.
 uxcast scan                       # list receivers
 uxcast cast                       # mirror to the only receiver, until Ctrl+C
 uxcast cast "Living Room" -t 60   # to a named receiver, for 60 s
-uxcast sources                    # list monitors and (Linux) windows
-uxcast cast --window "Player"     # only the window with this in its title (Linux)
+uxcast sources                    # list monitors and windows
+uxcast cast --window "Player"     # only the window with this in its title
 uxcast capture -t 5               # test capture and encoding, no receiver
 ```
 
-On X11 without `--monitor`, several monitors are sent as one wide picture.
+Without `--monitor`, X11 sends several monitors as one wide picture, Windows only the
+primary one.
 
 On Wayland the desktop asks once which screen to share. `--monitor ask` asks again,
 `--window ask` offers windows.
@@ -195,7 +195,7 @@ name.
   stay black. UxCast does not circumvent that.
 - Sound only as ALAC (lossless), 44.1 kHz, 16 bit, stereo: no AAC, no surround.
 - Picture without HDR, 8 bit per colour.
-- Windows: only the primary monitor, no single windows.
+- A single window comes without its menus and dialogs, as these are windows of their own.
 - One receiver per cast.
 - The TV lags behind by 100 ms or more: fine for films, not for fast games.
 - The sound keeps playing on the computer, too.

@@ -99,6 +99,8 @@ gstreamer-app = { version = "0.24", optional = true }
 gstreamer-video = { version = "0.24", optional = true }
 # COM interfaces for capture and encoding without GStreamer
 windows = { version = "0.101", features = [
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
@@ -112,6 +114,8 @@ windows = { version = "0.101", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
     "Win32_System_Variant",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
 ] }
 windows-core = "0.101" # for `windows::core::implement`
 windows-sys = { version = "0.61", features = [

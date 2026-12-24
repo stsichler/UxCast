@@ -6,11 +6,11 @@ mod speaker;
 
 pub use speaker::OutputDelay;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 
-use crate::media::monitors;
+use crate::media::monitors::{Handle, Target};
 use crate::media::sources::Part;
 
 use super::element_exists;
@@ -30,11 +30,15 @@ const D3D11_MEMORY: &str = "(memory:D3D11Memory)";
 const CAPTURE: &str = "capture";
 
 /// The screen to capture: a monitor, by default the primary one.
-pub struct Screen(Option<monitors::Handle>);
+pub struct Screen(Option<Handle>);
 
 impl Screen {
     pub fn open(_source: VideoSource, part: &Part) -> Result<Self> {
-        Ok(Self(monitors::find(part)?))
+        match Target::find(part)? {
+            Target::Monitor(monitor) => Ok(Self(monitor)),
+            // `d3d11screencapturesrc` delivers no pictures of them (1.28)
+            Target::Window(_) => bail!("this version, with GStreamer, cannot capture windows"),
+        }
     }
 
     /// Pipeline source with frames in system memory.

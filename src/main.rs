@@ -64,11 +64,7 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         dump: Option<PathBuf>,
     },
-    #[cfg_attr(
-        target_os = "linux",
-        doc = "List monitors and windows for --monitor and --window"
-    )]
-    #[cfg_attr(windows, doc = "List monitors for --monitor")]
+    /// List monitors and windows for --monitor and --window
     Sources {
         /// Print JSON instead of a table
         #[arg(long)]
@@ -120,9 +116,15 @@ struct MediaArgs {
     )]
     #[arg(long, value_name = "NAME", conflicts_with = "no_video")]
     monitor: Option<String>,
-    /// Only this window: its title, part of it, or its id (see `sources`); on Wayland `ask`: the
-    /// desktop asks which one
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "Only this window: its title, part of it, or its id (see `sources`); on Wayland \
+               `ask`: the desktop asks which one"
+    )]
+    #[cfg_attr(
+        windows,
+        doc = "Only this window: its title, part of it, or its id (see `sources`)"
+    )]
     #[arg(long, value_name = "TITLE", conflicts_with_all = ["monitor", "no_video"])]
     window: Option<String>,
     /// Audio source
@@ -156,15 +158,11 @@ struct MediaArgs {
 
 impl MediaArgs {
     fn video(&self) -> Option<VideoConfig> {
-        #[cfg(target_os = "linux")]
-        let window = self.window.as_deref();
-        #[cfg(windows)]
-        let window: Option<&str> = None;
         (!self.no_video).then(|| VideoConfig {
             source: self.video,
-            part: match (&self.monitor, window) {
+            part: match (&self.monitor, &self.window) {
                 (Some(name), _) => Part::Monitor(name.as_str().into()),
-                (_, Some(title)) => Part::Window(title.into()),
+                (_, Some(title)) => Part::Window(title.as_str().into()),
                 _ => Part::All,
             },
             codec: self.codec,
@@ -324,9 +322,7 @@ fn cmd_sources(json: bool) -> Result<()> {
         let primary = if m.primary { "  (primary)" } else { "" };
         println!("  {}  {}x{}{primary}", m.name, m.width, m.height);
     }
-    if !windows.is_empty() {
-        println!("Windows:");
-    }
+    println!("Windows:");
     for w in windows {
         println!("  {}  {}  ({})", w.id, w.title, w.program);
     }

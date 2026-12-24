@@ -20,11 +20,12 @@ use windows::core::Interface;
 use super::encoder::{self, Encoder, FineTicks, Found, Mft, Outlet};
 use super::frames::{Pool, Unit};
 use super::scale::Scaler;
-use super::screen::{self, Device, Screen, TestPattern};
+use super::screen::{self, Change, Device, Screen, TestPattern};
+use super::window::WindowCapture;
 use super::{Agile, ComThread, from_mf_time, join_within, mf_time};
 use crate::media::FRAME_BUFFER;
 use crate::media::bitstream::Codec;
-use crate::media::monitors;
+use crate::media::monitors::Target;
 use crate::media::screen_clock::{self, ScreenClock};
 use crate::media::video::{FIRST_FRAME_TIMEOUT, VideoConfig, VideoSource};
 
@@ -54,17 +55,19 @@ const DROPPED_FRAMES: u32 = 3;
 pub struct Attempt {
     pub codec: Codec,
     pub encoder: Encoder,
+    /// What to capture. A window may have another title by the next attempt.
+    target: Target,
     /// What it means if it does not work.
     pub warning: String,
 }
 
 /// What is captured; the capture itself belongs to each [`Video`].
-pub struct Capture;
+pub struct Capture(Target);
 
 impl Capture {
-    /// Windows does not end the capture.
+    /// Whether the window was closed; Windows does not end other captures.
     pub fn closed(&self, _wait: Duration) -> bool {
-        false
+        self.0.closed()
     }
 }
 
@@ -82,15 +85,17 @@ pub fn open(cfg: &VideoConfig) -> Result<(Capture, Vec<Attempt>)> {
         let names: Vec<_> = all.iter().map(|(c, e)| e.name(*c)).collect();
         bail!("no video encoder found ({})", names.join(", "));
     }
-    if let Ok(screen) = screen::adapter_of(monitors::find(&cfg.part)?) {
+    let target = Target::find(&cfg.part)?;
+    if let Ok(screen) = screen::adapter_of(target.monitor()) {
         prefer_adapter(&mut found, screen);
     }
     let attempts = found.into_iter().map(|(codec, encoder, _)| Attempt {
         codec,
         encoder,
+        target,
         warning: format!("encoder {} does not work", encoder.name(codec)),
     });
-    Ok((Capture, attempts.collect()))
+    Ok((Capture(target), attempts.collect()))
 }
 
 /// Move the encoders of the screen's adapter to the front of their codec:
@@ -184,7 +189,7 @@ impl Video {
         let (units_tx, units) = sync_channel(UNIT_BUFFERS);
         let (ready_tx, ready) = sync_channel(1);
         let (cfg, codec, found) = (cfg.clone(), attempt.codec, Agile(found));
-        let encoder = attempt.encoder;
+        let (encoder, target) = (attempt.encoder, attempt.target);
         let s = shared.clone();
         let capture = std::thread::Builder::new()
             .name("uxcast-video".into())
@@ -196,7 +201,7 @@ impl Video {
                 let session = com
                     .as_ref()
                     .map_err(|e| anyhow!("{e}"))
-                    .and_then(|_| Session::start(&cfg, codec, &found.0, &s, units_tx));
+                    .and_then(|_| Session::start(&cfg, target, codec, &found.0, &s, units_tx));
                 let mut session = match session {
                     Ok(session) => {
                         let _ = ready_tx.send(Ok(()));
@@ -318,6 +323,7 @@ impl Drop for Video {
 /// What is captured.
 enum Source {
     Screen(Screen),
+    Window(WindowCapture),
     Test(TestPattern),
 }
 
@@ -325,6 +331,7 @@ impl Source {
     fn picture(&self) -> &ID3D11Texture2D {
         match self {
             Source::Screen(s) => s.picture(),
+            Source::Window(w) => w.picture(),
             Source::Test(t) => t.picture(),
         }
     }
@@ -332,17 +339,19 @@ impl Source {
     fn size(&self) -> (u32, u32) {
         match self {
             Source::Screen(s) => s.size(),
+            Source::Window(w) => w.size(),
             Source::Test(t) => t.size(),
         }
     }
 
-    /// Take the newest picture; whether the size changed.
-    fn update(&mut self, device: &Device) -> Result<bool> {
+    /// Take the newest picture.
+    fn update(&mut self, device: &Device) -> Result<Change> {
         match self {
             Source::Screen(s) => s.update(device, 0),
+            Source::Window(w) => w.update(device),
             Source::Test(t) => {
                 t.update(device);
-                Ok(false)
+                Ok(Change::Nothing)
             }
         }
     }
@@ -403,18 +412,23 @@ struct Session {
 impl Session {
     fn start(
         cfg: &VideoConfig,
+        target: Target,
         codec: Codec,
         found: &Found,
         shared: &Arc<Shared>,
         units: SyncSender<Unit>,
     ) -> Result<Self> {
         let output = (cfg.width, cfg.height);
-        let (device, source) = match cfg.source {
-            VideoSource::Screen => {
-                let (d, s) = Screen::open(monitors::find(&cfg.part)?)?;
+        let (device, source) = match (cfg.source, target) {
+            (VideoSource::Screen, Target::Monitor(monitor)) => {
+                let (d, s) = Screen::open(monitor)?;
                 (d, Source::Screen(s))
             }
-            VideoSource::Test => {
+            (VideoSource::Screen, Target::Window(window)) => {
+                let (d, w) = WindowCapture::open(window)?;
+                (d, Source::Window(w))
+            }
+            (VideoSource::Test, _) => {
                 let (d, t) = TestPattern::open(output)?;
                 (d, Source::Test(t))
             }
@@ -549,8 +563,12 @@ impl Session {
                 self.clock.wait_until(due);
                 crate::clock::now()
             };
-            if self.source.update(&self.device)? {
-                self.scaler = new_scaler(&self.device, &self.source, cfg)?;
+            match self.source.update(&self.device)? {
+                Change::Nothing => {}
+                Change::Size => self.scaler.resize(self.source.size()),
+                Change::Picture => {
+                    self.scaler = new_scaler(&self.device, &self.source, cfg)?;
+                }
             }
             if self.shared.waiting.load(Relaxed) >= ENCODED_QUEUE {
                 self.shared.overrun();
@@ -895,6 +913,7 @@ mod tests {
             } else {
                 Codec::H265
             },
+            target: Target::Monitor(None),
             warning: String::new(),
         }
     }

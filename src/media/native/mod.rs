@@ -1,5 +1,6 @@
-//! Capture and encoding with Windows' own means: Desktop Duplication, the
-//! Direct3D 11 video processor, Media Foundation encoders and WASAPI.
+//! Capture and encoding with Windows' own means: Desktop Duplication (for
+//! windows: Windows.Graphics.Capture), the Direct3D 11 video processor, Media
+//! Foundation encoders and WASAPI.
 //!
 //! A video stream runs a thread that takes the newest picture of the screen
 //! at each frame time, scales it to NV12 in graphics memory and hands it to
@@ -14,6 +15,7 @@ mod scale;
 mod screen;
 mod shader;
 mod video;
+mod window;
 
 pub use audio::Audio;
 pub use encoder::Encoder;

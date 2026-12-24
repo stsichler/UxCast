@@ -23,7 +23,7 @@ pub enum Scaler {
 }
 
 impl Scaler {
-    /// From `input` (a picture of `input_size`) to frames of `output_size`.
+    /// From the upper left `input_size` of `input` to frames of `output_size`.
     pub fn new(
         device: &Device,
         input: &ID3D11Texture2D,
@@ -38,6 +38,14 @@ impl Scaler {
         } else {
             Self::Shader(ShaderScaler::new(device, input, sizes, zoom)?)
         })
+    }
+
+    /// Another part of the same picture counts from now on.
+    pub fn resize(&mut self, input_size: (u32, u32)) {
+        match self {
+            Self::Processor(p) => p.resize(input_size),
+            Self::Shader(s) => s.resize(input_size),
+        }
     }
 
     /// Format and height of a texture for frames of `height`.
@@ -110,7 +118,10 @@ pub struct ShaderScaler {
     shader: Shader<Areas>,
     areas: Areas,
     input: Option<ID3D11ShaderResourceView>,
+    /// Size of the whole input texture.
+    room: (u32, u32),
     size: (u32, u32),
+    zoom: Zoom,
     output: Option<(ID3D11Texture2D, Option<ID3D11RenderTargetView>)>,
 }
 
@@ -121,27 +132,37 @@ impl ShaderScaler {
         (input_size, size): ((u32, u32), (u32, u32)),
         zoom: Zoom,
     ) -> Result<Self> {
-        let (s, d) = rects(input_size, size, zoom);
+        let mut scaler = Self {
+            shader: Shader::new(device, NV12)?,
+            areas: Areas {
+                dest: [0.0; 4],
+                scale: [0.0; 2],
+                offset: [0.0; 2],
+                height: size.1 as f32,
+                unused: [0.0; 3],
+            },
+            input: device.shader_view(input)?,
+            room: size_of_texture(input),
+            size,
+            zoom,
+            output: None,
+        };
+        scaler.resize(input_size);
+        Ok(scaler)
+    }
+
+    fn resize(&mut self, input_size: (u32, u32)) {
+        let (s, d) = rects(input_size, self.size, self.zoom);
         let axis = |s0: i32, s1: i32, d0: i32, d1: i32, size: u32| {
             let scale = (s1 - s0) as f32 / (d1 - d0) as f32;
             let size = size as f32;
             (scale / size, (s0 as f32 - d0 as f32 * scale) / size)
         };
-        let (sx, ox) = axis(s.left, s.right, d.left, d.right, input_size.0);
-        let (sy, oy) = axis(s.top, s.bottom, d.top, d.bottom, input_size.1);
-        Ok(Self {
-            shader: Shader::new(device, NV12)?,
-            areas: Areas {
-                dest: [d.left, d.top, d.right, d.bottom].map(|v| v as f32),
-                scale: [sx, sy],
-                offset: [ox, oy],
-                height: size.1 as f32,
-                unused: [0.0; 3],
-            },
-            input: device.shader_view(input)?,
-            size,
-            output: None,
-        })
+        let (sx, ox) = axis(s.left, s.right, d.left, d.right, self.room.0);
+        let (sy, oy) = axis(s.top, s.bottom, d.top, d.bottom, self.room.1);
+        self.areas.dest = [d.left, d.top, d.right, d.bottom].map(|v| v as f32);
+        self.areas.scale = [sx, sy];
+        self.areas.offset = [ox, oy];
     }
 
     fn blit(&mut self, device: &Device, output: &ID3D11Texture2D) -> Result<()> {
@@ -165,6 +186,15 @@ pub struct Processor {
     input: ID3D11VideoProcessorInputView,
     /// Views of output frames: texture, array slice, view.
     outputs: Vec<(ID3D11Texture2D, u32, ID3D11VideoProcessorOutputView)>,
+    size: (u32, u32),
+    zoom: Zoom,
+}
+
+fn size_of_texture(texture: &ID3D11Texture2D) -> (u32, u32) {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: valid pointer
+    unsafe { texture.GetDesc(&mut desc) };
+    (desc.Width, desc.Height)
 }
 
 /// Rectangle from position and size.
@@ -213,6 +243,7 @@ impl Processor {
         zoom: Zoom,
         fps: u32,
     ) -> Result<Self> {
+        let room = size_of_texture(input);
         // SAFETY: plain values and valid pointers
         unsafe {
             let video: ID3D11VideoDevice = device.device.cast().context("no video processor")?;
@@ -225,8 +256,8 @@ impl Processor {
                 .CreateVideoProcessorEnumerator(&D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                     InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                     InputFrameRate: rate,
-                    InputWidth: input_size.0,
-                    InputHeight: input_size.1,
+                    InputWidth: room.0,
+                    InputHeight: room.1,
                     OutputFrameRate: rate,
                     OutputWidth: output_size.0,
                     OutputHeight: output_size.1,
@@ -234,15 +265,12 @@ impl Processor {
                 })
                 .context("no video processor")?;
             let processor = video.CreateVideoProcessor(&enumerator, 0)?;
-            let (source, dest) = rects(input_size, output_size, zoom);
             let c = &video_context;
             c.VideoProcessorSetStreamFrameFormat(
                 &processor,
                 0,
                 D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             );
-            c.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&source));
-            c.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dest));
             c.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
             // In: RGB 0-255. Out: BT.709 (bit 2), 16-235 (1 in bits 4-5).
             // Without that, the output had the full range.
@@ -272,14 +300,28 @@ impl Processor {
                 },
                 Some(&mut view),
             )?;
-            Ok(Self {
+            let scaler = Self {
                 device: video,
                 context: video_context,
                 enumerator,
                 processor,
                 input: view.context("no input view")?,
                 outputs: Vec::with_capacity(OUTPUTS),
-            })
+                size: output_size,
+                zoom,
+            };
+            scaler.resize(input_size);
+            Ok(scaler)
+        }
+    }
+
+    fn resize(&self, input_size: (u32, u32)) {
+        let (source, dest) = rects(input_size, self.size, self.zoom);
+        let (c, p) = (&self.context, &self.processor);
+        // SAFETY: valid pointers
+        unsafe {
+            c.VideoProcessorSetStreamSourceRect(p, 0, true, Some(&source));
+            c.VideoProcessorSetStreamDestRect(p, 0, true, Some(&dest));
         }
     }
 

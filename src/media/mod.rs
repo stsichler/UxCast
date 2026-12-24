@@ -31,6 +31,8 @@ mod native;
 mod screen_clock;
 pub mod sources;
 mod video;
+#[cfg(windows)]
+mod windows_list;
 
 #[cfg(gst)]
 use gst as backend;
