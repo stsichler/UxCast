@@ -1,0 +1,133 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: uxcast-gui\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "What to share"
+msgstr "Cosa condividere"
+
+msgid "Source"
+msgstr "Sorgente"
+
+msgid "Sound"
+msgstr "Audio"
+
+msgid "Where to"
+msgstr "Dove"
+
+msgid "Searching for receivers…"
+msgstr "Ricerca di ricevitori…"
+
+msgid "No receivers found"
+msgstr "Nessun ricevitore trovato"
+
+msgid "Is UxPlay running, with -open?"
+msgstr "UxPlay è in esecuzione, con -open?"
+
+msgid "Cannot search for receivers"
+msgstr "Impossibile cercare ricevitori"
+
+msgid "Share"
+msgstr "Condividi"
+
+msgid "Stop"
+msgstr "Interrompi"
+
+msgid "Cancel"
+msgstr "Annulla"
+
+msgid "Close"
+msgstr "Chiudi"
+
+msgid "Main Menu"
+msgstr "Menu principale"
+
+msgid "About UxCast"
+msgstr "Informazioni su UxCast"
+
+msgid "Connecting to {name}…"
+msgstr "Connessione a {name}…"
+
+msgid "Sharing with {name}"
+msgstr "Condivisione con {name}"
+
+msgid "Sharing was ended on the desktop"
+msgstr "La condivisione è stata interrotta dal desktop"
+
+msgid "Cannot share"
+msgstr "Impossibile condividere"
+
+msgid "Sharing failed"
+msgstr "Condivisione non riuscita"
+
+msgid "uxcast ended unexpectedly."
+msgstr "uxcast si è chiuso inaspettatamente."
+
+msgid "Cannot forget the key"
+msgstr "Impossibile dimenticare la chiave"
+
+msgid "Cannot start uxcast: {error}"
+msgstr "Impossibile avviare uxcast: {error}"
+
+msgid "uxcast and uxcast-gui are of different versions"
+msgstr "uxcast e uxcast-gui sono di versioni diverse"
+
+msgid "Trust “{name}”?"
+msgstr "Fidarsi di «{name}»?"
+
+msgid "It is not known yet. This is its key:"
+msgstr "Non è ancora conosciuto. Questa è la sua chiave:"
+
+msgid "Its key is already known, as “{name}”:"
+msgstr "La sua chiave è già conosciuta, come «{name}»:"
+
+msgid "Trust"
+msgstr "Fidati"
+
+msgid "PIN of “{name}”"
+msgstr "PIN di «{name}»"
+
+msgid "Enter the PIN it shows."
+msgstr "Inserire il PIN visualizzato."
+
+msgid "That PIN was wrong. Enter the new one."
+msgstr "Il PIN era errato. Inserire quello nuovo."
+
+msgid "Connect"
+msgstr "Connetti"
+
+msgid "The key of “{name}” has changed"
+msgstr "La chiave di «{name}» è cambiata"
+
+msgid "Another device may pose as it. Forget the old key only if you know why it changed, e.g. because UxPlay was reinstalled. The new key:"
+msgstr "Un altro dispositivo potrebbe spacciarsi per esso. Dimenticare la vecchia chiave solo se si sa perché è cambiata, ad es. perché UxPlay è stato reinstallato. La nuova chiave:"
+
+msgid "Forget old key"
+msgstr "Dimentica la vecchia chiave"
+
+msgid "Screen"
+msgstr "Schermo"
+
+msgid "Another screen…"
+msgstr "Un altro schermo…"
+
+msgid "A window…"
+msgstr "Una finestra…"
+
+msgid "Whole screen"
+msgstr "Schermo intero"
+
+msgid "All monitors"
+msgstr "Tutti i monitor"
+
+msgid "Monitor {name} ({width} × {height})"
+msgstr "Monitor {name} ({width} × {height})"
+
+msgid "Mirror the desktop to a UxPlay receiver"
+msgstr "Trasmettere il desktop a un ricevitore UxPlay"
+
+msgid "Made entirely with AI"
+msgstr "Realizzato interamente con l’IA"

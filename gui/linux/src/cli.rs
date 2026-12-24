@@ -8,6 +8,8 @@ use gtk::glib;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::i18n::{tr, tr_with};
+
 /// Seconds to listen for receivers, each time.
 const SCAN_SECONDS: &str = "3";
 
@@ -92,7 +94,8 @@ fn start(args: &[&str], flags: gio::SubprocessFlags) -> Result<gio::Subprocess, 
     let program = program();
     let mut all = vec![program.as_os_str()];
     all.extend(args.iter().map(OsStr::new));
-    gio::Subprocess::newv(&all, flags).map_err(|e| format!("Cannot start uxcast: {}", e.message()))
+    gio::Subprocess::newv(&all, flags)
+        .map_err(|e| tr_with("Cannot start uxcast: {error}", &[("error", e.message())]))
 }
 
 /// Run `uxcast` to the end; returns what it prints.
@@ -119,7 +122,8 @@ fn first_error(output: &str) -> String {
 }
 
 async fn list<T: DeserializeOwned>(args: &[&str]) -> Result<T, String> {
-    serde_json::from_str(&run(args).await?).map_err(|e| format!("Another version of uxcast? {e}"))
+    serde_json::from_str(&run(args).await?)
+        .map_err(|_| tr("uxcast and uxcast-gui are of different versions").into())
 }
 
 /// The receivers that accept UxCast.

@@ -10,6 +10,7 @@ use gtk::{gio, glib};
 use crate::choices::{Choice, choices};
 use crate::cli::{self, Cast, Event, Reason, Receiver};
 use crate::dialogs;
+use crate::i18n::{tr, tr_with};
 
 pub const APP_ID: &str = "io.github.stsichler.UxCast";
 
@@ -59,31 +60,31 @@ pub fn open(app: &adw::Application) {
 impl Ui {
     fn new(app: &adw::Application) -> Rc<Self> {
         let source = adw::ComboRow::builder()
-            .title("Source")
+            .title(tr("Source"))
             .list_factory(&whole_labels())
             .build();
         let sound = adw::SwitchRow::builder()
-            .title("Sound")
+            .title(tr("Sound"))
             .active(true)
             .build();
         let what = adw::PreferencesGroup::builder()
-            .title("What to share")
+            .title(tr("What to share"))
             .build();
         what.add(&source);
         what.add(&sound);
 
         let spinner = gtk::Spinner::builder().spinning(true).build();
         let receivers = adw::PreferencesGroup::builder()
-            .title("Where to")
+            .title(tr("Where to"))
             .header_suffix(&spinner)
             .build();
         let none = adw::ActionRow::builder()
-            .title("Searching for receivers…")
+            .title(tr("Searching for receivers…"))
             .build();
         receivers.add(&none);
 
         let start = gtk::Button::builder()
-            .label("Share")
+            .label(tr("Share"))
             .halign(gtk::Align::Center)
             .css_classes(["suggested-action", "pill"])
             .sensitive(false)
@@ -96,7 +97,7 @@ impl Ui {
         }
 
         let stop = gtk::Button::builder()
-            .label("Stop")
+            .label(tr("Stop"))
             .halign(gtk::Align::Center)
             .css_classes(["destructive-action", "pill"])
             .build();
@@ -117,10 +118,10 @@ impl Ui {
             .activate(|window: &adw::ApplicationWindow, _, _| about_dialog().present(Some(window)))
             .build();
         let entries = gio::Menu::new();
-        entries.append(Some("About UxCast"), Some("win.about"));
+        entries.append(Some(tr("About UxCast")), Some("win.about"));
         let menu = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
-            .tooltip_text("Main Menu")
+            .tooltip_text(tr("Main Menu"))
             .menu_model(&entries)
             .primary(true)
             .build();
@@ -219,9 +220,13 @@ impl Ui {
 
     fn show_receivers(self: &Rc<Self>, result: Result<Vec<Receiver>, String>) {
         let (now, title, hint) = match result {
-            Ok(now) => (now, "No receivers found", "Is UxPlay running, with -open?"),
+            Ok(now) => (
+                now,
+                tr("No receivers found"),
+                tr("Is UxPlay running, with -open?"),
+            ),
             Err(e) => {
-                self.none.set_title("Cannot search for receivers");
+                self.none.set_title(tr("Cannot search for receivers"));
                 self.none.set_subtitle(&glib::markup_escape_text(&e));
                 (Vec::new(), "", "")
             }
@@ -297,14 +302,16 @@ impl Ui {
         }
         let cast = match Cast::start(&name, &args) {
             Ok(cast) => cast,
-            Err(e) => return dialogs::error(&self.window, "Cannot share", &e),
+            Err(e) => return dialogs::error(&self.window, tr("Cannot share"), &e),
         };
         self.stopped_here.set(false);
         self.stopper.replace(Some(Box::new(cast.stopper())));
         self.stop.set_sensitive(true);
-        self.stop.set_label("Cancel");
-        self.status
-            .set_title(&glib::markup_escape_text(&format!("Connecting to {name}…")));
+        self.stop.set_label(tr("Cancel"));
+        self.status.set_title(&glib::markup_escape_text(&tr_with(
+            "Connecting to {name}…",
+            &[("name", &name)],
+        )));
         self.status.set_description(None);
         self.pages.set_visible_child_name(SHARE);
 
@@ -341,9 +348,11 @@ impl Ui {
                     self.show_notes(&notes);
                 }
                 Event::Streaming => {
-                    self.status
-                        .set_title(&glib::markup_escape_text(&format!("Sharing with {name}")));
-                    self.stop.set_label("Stop");
+                    self.status.set_title(&glib::markup_escape_text(&tr_with(
+                        "Sharing with {name}",
+                        &[("name", name)],
+                    )));
+                    self.stop.set_label(tr("Stop"));
                 }
                 Event::Stopping { reason } => end = End::Stopped(reason),
                 Event::Warning { message } => {
@@ -373,19 +382,23 @@ impl Ui {
         }
         match end {
             End::Stopped(Reason::Desktop) => {
-                self.toast("Sharing was ended on the desktop");
+                self.toast(tr("Sharing was ended on the desktop"));
             }
             End::Stopped(Reason::Other) => {}
             End::KeyChanged(key) => {
                 if dialogs::key_changed(&self.window, name, &key).await {
                     if let Err(e) = cli::run(&["forget", "--", name]).await {
-                        dialogs::error(&self.window, "Cannot forget the key", &e);
+                        dialogs::error(&self.window, tr("Cannot forget the key"), &e);
                     }
                 }
             }
-            End::Failed(message) => dialogs::error(&self.window, "Sharing failed", &message),
+            End::Failed(message) => dialogs::error(&self.window, tr("Sharing failed"), &message),
             End::Unknown => {
-                dialogs::error(&self.window, "Sharing failed", "uxcast ended unexpectedly.");
+                dialogs::error(
+                    &self.window,
+                    tr("Sharing failed"),
+                    tr("uxcast ended unexpectedly."),
+                );
             }
         }
     }
@@ -428,7 +441,11 @@ fn about_dialog() -> adw::AboutDialog {
         .application_name("UxCast")
         .application_icon(APP_ID)
         .version(env!("CARGO_PKG_VERSION"))
-        .comments("Mirror the desktop to a UxPlay receiver.\nMade entirely with AI.")
+        .comments(format!(
+            "{}\n{}",
+            tr("Mirror the desktop to a UxPlay receiver"),
+            tr("Made entirely with AI")
+        ))
         .website(env!("CARGO_PKG_REPOSITORY"))
         .license_type(gtk::License::Gpl30)
         .build()

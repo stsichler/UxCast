@@ -1,0 +1,133 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: uxcast-gui\n"
+"Language: nl\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "What to share"
+msgstr "Wat delen"
+
+msgid "Source"
+msgstr "Bron"
+
+msgid "Sound"
+msgstr "Geluid"
+
+msgid "Where to"
+msgstr "Waarheen"
+
+msgid "Searching for receivers…"
+msgstr "Ontvangers zoeken…"
+
+msgid "No receivers found"
+msgstr "Geen ontvangers gevonden"
+
+msgid "Is UxPlay running, with -open?"
+msgstr "Draait UxPlay, met -open?"
+
+msgid "Cannot search for receivers"
+msgstr "Kan niet naar ontvangers zoeken"
+
+msgid "Share"
+msgstr "Delen"
+
+msgid "Stop"
+msgstr "Stoppen"
+
+msgid "Cancel"
+msgstr "Annuleren"
+
+msgid "Close"
+msgstr "Sluiten"
+
+msgid "Main Menu"
+msgstr "Hoofdmenu"
+
+msgid "About UxCast"
+msgstr "Over UxCast"
+
+msgid "Connecting to {name}…"
+msgstr "Verbinden met {name}…"
+
+msgid "Sharing with {name}"
+msgstr "Wordt gedeeld met {name}"
+
+msgid "Sharing was ended on the desktop"
+msgstr "Het delen is door het bureaublad beëindigd"
+
+msgid "Cannot share"
+msgstr "Kan niet delen"
+
+msgid "Sharing failed"
+msgstr "Delen mislukt"
+
+msgid "uxcast ended unexpectedly."
+msgstr "uxcast is onverwacht gestopt."
+
+msgid "Cannot forget the key"
+msgstr "Kan de sleutel niet vergeten"
+
+msgid "Cannot start uxcast: {error}"
+msgstr "Kan uxcast niet starten: {error}"
+
+msgid "uxcast and uxcast-gui are of different versions"
+msgstr "uxcast en uxcast-gui hebben verschillende versies"
+
+msgid "Trust “{name}”?"
+msgstr "‘{name}’ vertrouwen?"
+
+msgid "It is not known yet. This is its key:"
+msgstr "Deze ontvanger is nog niet bekend. Dit is de sleutel:"
+
+msgid "Its key is already known, as “{name}”:"
+msgstr "De sleutel is al bekend, als ‘{name}’:"
+
+msgid "Trust"
+msgstr "Vertrouwen"
+
+msgid "PIN of “{name}”"
+msgstr "Pincode van ‘{name}’"
+
+msgid "Enter the PIN it shows."
+msgstr "Voer de getoonde pincode in."
+
+msgid "That PIN was wrong. Enter the new one."
+msgstr "Die pincode was onjuist. Voer de nieuwe in."
+
+msgid "Connect"
+msgstr "Verbinden"
+
+msgid "The key of “{name}” has changed"
+msgstr "De sleutel van ‘{name}’ is gewijzigd"
+
+msgid "Another device may pose as it. Forget the old key only if you know why it changed, e.g. because UxPlay was reinstalled. The new key:"
+msgstr "Een ander apparaat doet zich mogelijk als deze ontvanger voor. Vergeet de oude sleutel alleen als u weet waarom die is gewijzigd, bijv. omdat UxPlay opnieuw is geïnstalleerd. De nieuwe sleutel:"
+
+msgid "Forget old key"
+msgstr "Oude sleutel vergeten"
+
+msgid "Screen"
+msgstr "Scherm"
+
+msgid "Another screen…"
+msgstr "Ander scherm…"
+
+msgid "A window…"
+msgstr "Een venster…"
+
+msgid "Whole screen"
+msgstr "Volledig scherm"
+
+msgid "All monitors"
+msgstr "Alle beeldschermen"
+
+msgid "Monitor {name} ({width} × {height})"
+msgstr "Beeldscherm {name} ({width} × {height})"
+
+msgid "Mirror the desktop to a UxPlay receiver"
+msgstr "Het bureaublad weergeven op een UxPlay-ontvanger"
+
+msgid "Made entirely with AI"
+msgstr "Volledig met AI gemaakt"

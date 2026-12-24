@@ -1,0 +1,133 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: uxcast-gui\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "What to share"
+msgstr "共享内容"
+
+msgid "Source"
+msgstr "来源"
+
+msgid "Sound"
+msgstr "声音"
+
+msgid "Where to"
+msgstr "共享到"
+
+msgid "Searching for receivers…"
+msgstr "正在搜索接收端…"
+
+msgid "No receivers found"
+msgstr "未找到接收端"
+
+msgid "Is UxPlay running, with -open?"
+msgstr "UxPlay 是否已使用 -open 运行？"
+
+msgid "Cannot search for receivers"
+msgstr "无法搜索接收端"
+
+msgid "Share"
+msgstr "共享"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Main Menu"
+msgstr "主菜单"
+
+msgid "About UxCast"
+msgstr "关于 UxCast"
+
+msgid "Connecting to {name}…"
+msgstr "正在连接 {name}…"
+
+msgid "Sharing with {name}"
+msgstr "正在共享到 {name}"
+
+msgid "Sharing was ended on the desktop"
+msgstr "桌面已结束共享"
+
+msgid "Cannot share"
+msgstr "无法共享"
+
+msgid "Sharing failed"
+msgstr "共享失败"
+
+msgid "uxcast ended unexpectedly."
+msgstr "uxcast 意外退出。"
+
+msgid "Cannot forget the key"
+msgstr "无法忘记密钥"
+
+msgid "Cannot start uxcast: {error}"
+msgstr "无法启动 uxcast：{error}"
+
+msgid "uxcast and uxcast-gui are of different versions"
+msgstr "uxcast 与 uxcast-gui 的版本不同"
+
+msgid "Trust “{name}”?"
+msgstr "信任“{name}”？"
+
+msgid "It is not known yet. This is its key:"
+msgstr "这是未知的接收端。它的密钥："
+
+msgid "Its key is already known, as “{name}”:"
+msgstr "它的密钥已知，名称为“{name}”："
+
+msgid "Trust"
+msgstr "信任"
+
+msgid "PIN of “{name}”"
+msgstr "“{name}”的 PIN 码"
+
+msgid "Enter the PIN it shows."
+msgstr "输入它显示的 PIN 码。"
+
+msgid "That PIN was wrong. Enter the new one."
+msgstr "PIN 码错误。请输入新的 PIN 码。"
+
+msgid "Connect"
+msgstr "连接"
+
+msgid "The key of “{name}” has changed"
+msgstr "“{name}”的密钥已更改"
+
+msgid "Another device may pose as it. Forget the old key only if you know why it changed, e.g. because UxPlay was reinstalled. The new key:"
+msgstr "可能有其他设备在冒充它。仅当您知道更改原因（例如重新安装了 UxPlay）时才忘记旧密钥。新密钥："
+
+msgid "Forget old key"
+msgstr "忘记旧密钥"
+
+msgid "Screen"
+msgstr "屏幕"
+
+msgid "Another screen…"
+msgstr "其他屏幕…"
+
+msgid "A window…"
+msgstr "窗口…"
+
+msgid "Whole screen"
+msgstr "整个屏幕"
+
+msgid "All monitors"
+msgstr "所有显示器"
+
+msgid "Monitor {name} ({width} × {height})"
+msgstr "显示器 {name}（{width} × {height}）"
+
+msgid "Mirror the desktop to a UxPlay receiver"
+msgstr "将桌面投射到 UxPlay 接收端"
+
+msgid "Made entirely with AI"
+msgstr "完全由 AI 制作"

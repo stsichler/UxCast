@@ -1,0 +1,133 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: uxcast-gui\n"
+"Language: uk\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "What to share"
+msgstr "Що показувати"
+
+msgid "Source"
+msgstr "Джерело"
+
+msgid "Sound"
+msgstr "Звук"
+
+msgid "Where to"
+msgstr "Куди"
+
+msgid "Searching for receivers…"
+msgstr "Пошук приймачів…"
+
+msgid "No receivers found"
+msgstr "Приймачів не знайдено"
+
+msgid "Is UxPlay running, with -open?"
+msgstr "Чи запущено UxPlay з параметром -open?"
+
+msgid "Cannot search for receivers"
+msgstr "Не вдається шукати приймачі"
+
+msgid "Share"
+msgstr "Показати"
+
+msgid "Stop"
+msgstr "Зупинити"
+
+msgid "Cancel"
+msgstr "Скасувати"
+
+msgid "Close"
+msgstr "Закрити"
+
+msgid "Main Menu"
+msgstr "Головне меню"
+
+msgid "About UxCast"
+msgstr "Про UxCast"
+
+msgid "Connecting to {name}…"
+msgstr "З’єднання з {name}…"
+
+msgid "Sharing with {name}"
+msgstr "Триває показ на {name}"
+
+msgid "Sharing was ended on the desktop"
+msgstr "Показ зупинено стільницею"
+
+msgid "Cannot share"
+msgstr "Не вдається почати показ"
+
+msgid "Sharing failed"
+msgstr "Помилка показу"
+
+msgid "uxcast ended unexpectedly."
+msgstr "Програма uxcast несподівано завершилася."
+
+msgid "Cannot forget the key"
+msgstr "Не вдається забути ключ"
+
+msgid "Cannot start uxcast: {error}"
+msgstr "Не вдається запустити uxcast: {error}"
+
+msgid "uxcast and uxcast-gui are of different versions"
+msgstr "uxcast і uxcast-gui мають різні версії"
+
+msgid "Trust “{name}”?"
+msgstr "Довіряти «{name}»?"
+
+msgid "It is not known yet. This is its key:"
+msgstr "Цей приймач ще не відомий. Його ключ:"
+
+msgid "Its key is already known, as “{name}”:"
+msgstr "Його ключ уже відомий під назвою «{name}»:"
+
+msgid "Trust"
+msgstr "Довіряти"
+
+msgid "PIN of “{name}”"
+msgstr "PIN-код «{name}»"
+
+msgid "Enter the PIN it shows."
+msgstr "Введіть показаний PIN-код."
+
+msgid "That PIN was wrong. Enter the new one."
+msgstr "Хибний PIN-код. Введіть новий."
+
+msgid "Connect"
+msgstr "З’єднатися"
+
+msgid "The key of “{name}” has changed"
+msgstr "Ключ «{name}» змінився"
+
+msgid "Another device may pose as it. Forget the old key only if you know why it changed, e.g. because UxPlay was reinstalled. The new key:"
+msgstr "Можливо, інший пристрій видає себе за нього. Забувайте старий ключ, лише якщо знаєте причину зміни, наприклад UxPlay було перевстановлено. Новий ключ:"
+
+msgid "Forget old key"
+msgstr "Забути старий ключ"
+
+msgid "Screen"
+msgstr "Екран"
+
+msgid "Another screen…"
+msgstr "Інший екран…"
+
+msgid "A window…"
+msgstr "Вікно…"
+
+msgid "Whole screen"
+msgstr "Увесь екран"
+
+msgid "All monitors"
+msgstr "Усі монітори"
+
+msgid "Monitor {name} ({width} × {height})"
+msgstr "Монітор {name} ({width} × {height})"
+
+msgid "Mirror the desktop to a UxPlay receiver"
+msgstr "Показ стільниці на приймачі UxPlay"
+
+msgid "Made entirely with AI"
+msgstr "Повністю створено за допомогою ШІ"

@@ -8,6 +8,8 @@ mod cli;
 #[cfg(target_os = "linux")]
 mod dialogs;
 #[cfg(target_os = "linux")]
+mod i18n;
+#[cfg(target_os = "linux")]
 mod window;
 
 #[cfg(target_os = "linux")]

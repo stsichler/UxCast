@@ -1,6 +1,7 @@
 //! What can be shared, as entries of the list.
 
 use crate::cli::Sources;
+use crate::i18n::{tr, tr_with};
 
 /// Longest text of an entry, in characters.
 const LONGEST: usize = 45;
@@ -24,19 +25,26 @@ impl Choice {
 pub fn choices(sources: &Sources) -> Vec<Choice> {
     if sources.ask {
         return vec![
-            Choice::new("Screen", &[]),
-            Choice::new("Another screen…", &["--monitor", "ask"]),
-            Choice::new("A window…", &["--window", "ask"]),
+            Choice::new(tr("Screen"), &[]),
+            Choice::new(tr("Another screen…"), &["--monitor", "ask"]),
+            Choice::new(tr("A window…"), &["--window", "ask"]),
         ];
     }
     let mut all = Vec::new();
     match sources.monitors.len() {
-        0 | 1 => all.push(Choice::new("Whole screen", &[])),
-        _ => all.push(Choice::new("All monitors", &[])),
+        0 | 1 => all.push(Choice::new(tr("Whole screen"), &[])),
+        _ => all.push(Choice::new(tr("All monitors"), &[])),
     }
     if sources.monitors.len() > 1 {
         all.extend(sources.monitors.iter().map(|m| {
-            let label = format!("Monitor {} ({} × {})", m.name, m.width, m.height);
+            let label = tr_with(
+                "Monitor {name} ({width} × {height})",
+                &[
+                    ("name", &m.name),
+                    ("width", &m.width.to_string()),
+                    ("height", &m.height.to_string()),
+                ],
+            );
             Choice::new(label, &["--monitor", &m.name])
         }));
     }

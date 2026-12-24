@@ -1,0 +1,133 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: uxcast-gui\n"
+"Language: tr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "What to share"
+msgstr "Ne paylaşılsın"
+
+msgid "Source"
+msgstr "Kaynak"
+
+msgid "Sound"
+msgstr "Ses"
+
+msgid "Where to"
+msgstr "Nereye"
+
+msgid "Searching for receivers…"
+msgstr "Alıcılar aranıyor…"
+
+msgid "No receivers found"
+msgstr "Alıcı bulunamadı"
+
+msgid "Is UxPlay running, with -open?"
+msgstr "UxPlay, -open ile çalışıyor mu?"
+
+msgid "Cannot search for receivers"
+msgstr "Alıcılar aranamıyor"
+
+msgid "Share"
+msgstr "Paylaş"
+
+msgid "Stop"
+msgstr "Durdur"
+
+msgid "Cancel"
+msgstr "İptal"
+
+msgid "Close"
+msgstr "Kapat"
+
+msgid "Main Menu"
+msgstr "Ana Menü"
+
+msgid "About UxCast"
+msgstr "UxCast Hakkında"
+
+msgid "Connecting to {name}…"
+msgstr "Bağlanılıyor: {name}…"
+
+msgid "Sharing with {name}"
+msgstr "Paylaşılıyor: {name}"
+
+msgid "Sharing was ended on the desktop"
+msgstr "Paylaşım masaüstü tarafından sonlandırıldı"
+
+msgid "Cannot share"
+msgstr "Paylaşılamıyor"
+
+msgid "Sharing failed"
+msgstr "Paylaşım başarısız oldu"
+
+msgid "uxcast ended unexpectedly."
+msgstr "uxcast beklenmedik şekilde sonlandı."
+
+msgid "Cannot forget the key"
+msgstr "Anahtar unutulamıyor"
+
+msgid "Cannot start uxcast: {error}"
+msgstr "uxcast başlatılamıyor: {error}"
+
+msgid "uxcast and uxcast-gui are of different versions"
+msgstr "uxcast ve uxcast-gui sürümleri farklı"
+
+msgid "Trust “{name}”?"
+msgstr "“{name}” güvenilir mi?"
+
+msgid "It is not known yet. This is its key:"
+msgstr "Bu alıcı henüz bilinmiyor. Anahtarı:"
+
+msgid "Its key is already known, as “{name}”:"
+msgstr "Anahtarı zaten “{name}” adıyla biliniyor:"
+
+msgid "Trust"
+msgstr "Güven"
+
+msgid "PIN of “{name}”"
+msgstr "“{name}” PIN kodu"
+
+msgid "Enter the PIN it shows."
+msgstr "Gösterilen PIN kodunu girin."
+
+msgid "That PIN was wrong. Enter the new one."
+msgstr "PIN kodu yanlıştı. Yenisini girin."
+
+msgid "Connect"
+msgstr "Bağlan"
+
+msgid "The key of “{name}” has changed"
+msgstr "“{name}” anahtarı değişti"
+
+msgid "Another device may pose as it. Forget the old key only if you know why it changed, e.g. because UxPlay was reinstalled. The new key:"
+msgstr "Başka bir aygıt onun yerine geçiyor olabilir. Eski anahtarı yalnızca neden değiştiğini biliyorsanız unutun, örneğin UxPlay yeniden kurulduysa. Yeni anahtar:"
+
+msgid "Forget old key"
+msgstr "Eski anahtarı unut"
+
+msgid "Screen"
+msgstr "Ekran"
+
+msgid "Another screen…"
+msgstr "Başka bir ekran…"
+
+msgid "A window…"
+msgstr "Bir pencere…"
+
+msgid "Whole screen"
+msgstr "Tüm ekran"
+
+msgid "All monitors"
+msgstr "Tüm monitörler"
+
+msgid "Monitor {name} ({width} × {height})"
+msgstr "Monitör {name} ({width} × {height})"
+
+msgid "Mirror the desktop to a UxPlay receiver"
+msgstr "Masaüstünü bir UxPlay alıcısına yansıtın"
+
+msgid "Made entirely with AI"
+msgstr "Tamamen yapay zekâ ile yapıldı"

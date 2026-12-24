@@ -1,0 +1,133 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: uxcast-gui\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "What to share"
+msgstr ""
+
+msgid "Source"
+msgstr ""
+
+msgid "Sound"
+msgstr ""
+
+msgid "Where to"
+msgstr ""
+
+msgid "Searching for receivers…"
+msgstr ""
+
+msgid "No receivers found"
+msgstr ""
+
+msgid "Is UxPlay running, with -open?"
+msgstr ""
+
+msgid "Cannot search for receivers"
+msgstr ""
+
+msgid "Share"
+msgstr ""
+
+msgid "Stop"
+msgstr ""
+
+msgid "Cancel"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "Main Menu"
+msgstr ""
+
+msgid "About UxCast"
+msgstr ""
+
+msgid "Connecting to {name}…"
+msgstr ""
+
+msgid "Sharing with {name}"
+msgstr ""
+
+msgid "Sharing was ended on the desktop"
+msgstr ""
+
+msgid "Cannot share"
+msgstr ""
+
+msgid "Sharing failed"
+msgstr ""
+
+msgid "uxcast ended unexpectedly."
+msgstr ""
+
+msgid "Cannot forget the key"
+msgstr ""
+
+msgid "Cannot start uxcast: {error}"
+msgstr ""
+
+msgid "uxcast and uxcast-gui are of different versions"
+msgstr ""
+
+msgid "Trust “{name}”?"
+msgstr ""
+
+msgid "It is not known yet. This is its key:"
+msgstr ""
+
+msgid "Its key is already known, as “{name}”:"
+msgstr ""
+
+msgid "Trust"
+msgstr ""
+
+msgid "PIN of “{name}”"
+msgstr ""
+
+msgid "Enter the PIN it shows."
+msgstr ""
+
+msgid "That PIN was wrong. Enter the new one."
+msgstr ""
+
+msgid "Connect"
+msgstr ""
+
+msgid "The key of “{name}” has changed"
+msgstr ""
+
+msgid "Another device may pose as it. Forget the old key only if you know why it changed, e.g. because UxPlay was reinstalled. The new key:"
+msgstr ""
+
+msgid "Forget old key"
+msgstr ""
+
+msgid "Screen"
+msgstr ""
+
+msgid "Another screen…"
+msgstr ""
+
+msgid "A window…"
+msgstr ""
+
+msgid "Whole screen"
+msgstr ""
+
+msgid "All monitors"
+msgstr ""
+
+msgid "Monitor {name} ({width} × {height})"
+msgstr ""
+
+msgid "Mirror the desktop to a UxPlay receiver"
+msgstr ""
+
+msgid "Made entirely with AI"
+msgstr ""
