@@ -126,7 +126,7 @@ impl Screen {
                         );
                     };
                     static ONCE: std::sync::Once = std::sync::Once::new();
-                    ONCE.call_once(|| eprintln!("warning: {why}; the picture can stutter"));
+                    ONCE.call_once(|| crate::status::warning!("{why}; the picture can stutter"));
                 }
                 x11_source(x11::frame_rate(fps), area)
             }

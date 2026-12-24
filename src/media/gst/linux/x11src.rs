@@ -549,7 +549,7 @@ impl Grabber {
             self.beat.seen(time);
         } else if !self.implausible {
             self.implausible = true;
-            eprintln!("warning: refresh times of the X server do not fit the clock");
+            crate::status::warning!("refresh times of the X server do not fit the clock");
         }
         self.wire.report_refresh(refresh.msc + 1)
     }
@@ -580,7 +580,7 @@ impl Grabber {
         let Some(i) = self.frames.iter().position(|(_, b)| unused(b)) else {
             if !self.busy {
                 self.busy = true;
-                eprintln!("warning: X11 frames left out, encoding falls behind");
+                crate::status::warning!("X11 frames left out, encoding falls behind");
             }
             return Ok(None);
         };

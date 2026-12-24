@@ -198,7 +198,7 @@ mod imp {
                 if !s.implausible {
                     s.implausible = true;
                     let ms = (now - time) / 1_000_000;
-                    eprintln!("warning: frame time {ms} ms off, using the arrival instead");
+                    crate::status::warning!("frame time {ms} ms off, using the arrival instead");
                 }
                 time = now;
                 buffer

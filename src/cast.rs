@@ -14,6 +14,7 @@ use crate::connect;
 use crate::media::alac::{FRAME_SAMPLES, SAMPLE_RATE};
 use crate::media::{self, AudioConfig, AudioStream, CodecChoice, VideoConfig, VideoStream};
 use crate::proto::{AudioSender, MirrorSender, Session, Target};
+use crate::status::{self, AudioStats, Event, Reason, VideoStats};
 use crate::{os, tray};
 
 const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
@@ -29,6 +30,28 @@ fn stop() {
     let _lock = STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     STOP.store(true, Ordering::Relaxed);
     STOPPED.notify_all();
+}
+
+/// Like [`stop`], and tell why; only the first reason counts.
+fn stop_because(reason: Reason) {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if !STOP.load(Ordering::Relaxed) && !TOLD.swap(true, Ordering::Relaxed) {
+        status::report(&Event::Stopping { reason });
+    }
+    stop();
+}
+
+/// Stop when standard input says so or is closed (see [`status`]).
+fn listen() {
+    std::thread::spawn(|| {
+        for line in std::io::stdin().lines() {
+            match line {
+                Ok(line) if line.trim() != "stop" => {}
+                _ => break,
+            }
+        }
+        stop_because(Reason::User);
+    });
 }
 
 /// Wait for [`stop`], at most for `time`. Returns whether it was called.
@@ -54,7 +77,10 @@ impl Drop for StopAtEnd {
 fn exit_if_stuck() {
     std::thread::spawn(|| {
         std::thread::sleep(STOP_TIMEOUT);
-        eprintln!("Error: stopping takes too long (capture or encoder hangs), giving up");
+        let message = "stopping takes too long (capture or encoder hangs), giving up";
+        status::report(&Event::Error {
+            message: message.into(),
+        });
         os::exit_now(1)
     });
 }
@@ -74,7 +100,8 @@ pub struct Options<'a> {
 
 #[derive(Default)]
 struct Stats {
-    encoder: String,
+    /// Names of codec and encoder.
+    encoder: (&'static str, &'static str),
     video_frames: u64,
     video_bytes: u64,
     audio_frames: u64,
@@ -89,10 +116,16 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     opts.video.map(VideoConfig::check).transpose()?;
     let target = connect::resolve(opts.receiver)?;
-    println!("connecting to {} ({})", target.name, target.addr);
+    status::report(&Event::Connecting {
+        receiver: &target.name,
+        address: target.addr.to_string(),
+    });
     let video = opts.video.map(|v| video_config(v, &target)).transpose()?;
     let mut session = connect::open(&target, opts.accept_new)?;
-    os::on_stop_request(stop); // not earlier: Ctrl+C ends questions to the user
+    if status::is_json() {
+        listen();
+    }
+    os::on_stop_request(|| stop_because(Reason::User)); // not earlier: Ctrl+C ends questions to the user
     let s = match stream(&mut session, &target.name, opts, video.as_ref()) {
         Ok(s) => s,
         Err(e) => {
@@ -102,36 +135,29 @@ pub fn run(opts: &Options) -> Result<()> {
     };
     let timing = session.timing_requests();
     session.teardown()?;
-    let mut parts = Vec::new();
     let kbps = |bytes: u64| {
         if s.seconds > 0.0 {
-            bytes as f64 * 8.0 / s.seconds / 1000.0
+            (bytes as f64 * 8.0 / s.seconds / 1000.0).round() as u64
         } else {
-            0.0
+            0
         }
     };
-    if video.is_some() {
-        parts.push(format!(
-            "video {} frames ({}, {:.0} kbit/s)",
-            s.video_frames,
-            s.encoder,
-            kbps(s.video_bytes)
-        ));
-    }
-    if opts.audio.is_some() {
-        let secs = s.audio_frames as f64 * FRAME_SAMPLES as f64 / f64::from(SAMPLE_RATE);
-        parts.push(format!(
-            "audio {} frames ({secs:.1} s, {:.0} kbit/s, {} resent)",
-            s.audio_frames,
-            kbps(s.audio_bytes),
-            s.resent
-        ));
-    }
-    println!(
-        "stopped after {:.1} s: {}; {timing} time requests",
-        s.seconds,
-        parts.join(", ")
-    );
+    status::report(&Event::Stopped {
+        seconds: s.seconds,
+        video: video.is_some().then(|| VideoStats {
+            codec: s.encoder.0,
+            encoder: s.encoder.1,
+            frames: s.video_frames,
+            kbps: kbps(s.video_bytes),
+        }),
+        audio: opts.audio.is_some().then(|| AudioStats {
+            frames: s.audio_frames,
+            seconds: s.audio_frames as f64 * FRAME_SAMPLES as f64 / f64::from(SAMPLE_RATE),
+            kbps: kbps(s.audio_bytes),
+            resent: s.resent,
+        }),
+        time_requests: timing,
+    });
     Ok(())
 }
 
@@ -161,11 +187,10 @@ fn start_video(
 ) -> Result<(VideoStream, MirrorSender)> {
     let sender = MirrorSender::connect(addr, key, connection, cfg.width, cfg.height)?;
     let stream = VideoStream::start(cfg)?;
-    println!(
-        "video: {} ({})",
-        stream.codec().name(),
-        stream.encoder_name()
-    );
+    status::report(&Event::Video {
+        codec: stream.codec().name(),
+        encoder: stream.encoder_name(),
+    });
     Ok((stream, sender))
 }
 
@@ -242,44 +267,43 @@ fn stream(
             _ => None,
         };
         live.store(true, Ordering::Relaxed);
-        println!("streaming (Ctrl+C to stop)");
-        tray::show(receiver, || {
-            println!("stopped in the panel");
-            stop();
-        });
+        status::report(&Event::Streaming);
+        tray::show(receiver, || stop_because(Reason::Panel));
         let start = Instant::now();
         let end = opts
             .time
             .map(|t| start + Duration::from_secs_f64(t.max(0.0)));
         let video_thread = video.map(|(mut stream, mut sender)| {
             sender.latency = opts.latency;
-            s.spawn(move || -> Result<(String, u64, u64)> {
-                let _stop = StopAtEnd;
-                let (mut frames, mut codec_data) = (0, Vec::new());
-                while !STOP.load(Ordering::Relaxed) {
-                    if stream.closed(Duration::ZERO) {
-                        println!("screen sharing was stopped on the desktop, or the window closed");
-                        break;
-                    }
-                    let Some(f) = stream.next(POLL)? else {
-                        continue;
-                    };
-                    if let Some(cd) = &f.codec_data {
-                        codec_data.clone_from(cd);
-                    }
-                    if sender.send(f)? {
-                        frames += 1;
-                        if let Some(w) = &mut file {
-                            media::write_annex_b(w, &codec_data, f)?;
+            s.spawn(
+                move || -> Result<((&'static str, &'static str), u64, u64)> {
+                    let _stop = StopAtEnd;
+                    let (mut frames, mut codec_data) = (0, Vec::new());
+                    while !STOP.load(Ordering::Relaxed) {
+                        if stream.closed(Duration::ZERO) {
+                            stop_because(Reason::Desktop);
+                            break;
+                        }
+                        let Some(f) = stream.next(POLL)? else {
+                            continue;
+                        };
+                        if let Some(cd) = &f.codec_data {
+                            codec_data.clone_from(cd);
+                        }
+                        if sender.send(f)? {
+                            frames += 1;
+                            if let Some(w) = &mut file {
+                                media::write_annex_b(w, &codec_data, f)?;
+                            }
                         }
                     }
-                }
-                if let Some(w) = &mut file {
-                    w.flush()?;
-                }
-                let encoder = format!("{} {}", stream.codec().name(), stream.encoder_name());
-                Ok((encoder, frames, sender.bytes()))
-            })
+                    if let Some(w) = &mut file {
+                        w.flush()?;
+                    }
+                    let encoder = (stream.codec().name(), stream.encoder_name());
+                    Ok((encoder, frames, sender.bytes()))
+                },
+            )
         });
 
         let mut error = None;
@@ -287,9 +311,11 @@ fn stream(
         let mut next_feedback = Instant::now();
         loop {
             let until = end.map_or(next_feedback, |e| e.min(next_feedback));
-            if stopped_within(until.saturating_duration_since(Instant::now()))
-                || end.is_some_and(|e| Instant::now() >= e)
-            {
+            if stopped_within(until.saturating_duration_since(Instant::now())) {
+                break;
+            }
+            if end.is_some_and(|e| Instant::now() >= e) {
+                stop_because(Reason::Time);
                 break;
             }
             if Instant::now() >= next_feedback {

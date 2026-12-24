@@ -143,6 +143,12 @@ On Wayland the desktop asks once which screen to share. `--monitor ask` asks aga
 `--window ask` offers windows.
 All commands and parameters: `uxcast --help`.
 
+**For other programs**, e.g. a graphical interface: `scan --json`, `sources --json`,
+and `cast --json`. The latter reports one JSON object per line, and reads from
+standard input: `yes` or `no` after `ask_trust`, the PIN after `ask_pin`, and `stop`.
+It also stops when standard input is closed. The events are in
+[`src/status.rs`](src/status.rs).
+
 ## Security
 
 Picture and sound are encrypted. To make sure that they go to the right

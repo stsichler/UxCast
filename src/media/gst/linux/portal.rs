@@ -283,7 +283,7 @@ fn save_token(token: &str) {
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(&path, token));
     if let Err(e) = saved {
-        eprintln!("warning: cannot save {}: {e}", path.display());
+        crate::status::warning!("cannot save {}: {e}", path.display());
     }
 }
 

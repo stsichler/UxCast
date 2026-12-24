@@ -14,6 +14,7 @@ use super::timing::TimingServer;
 use super::{from_plist, random};
 use crate::media::alac;
 use crate::os;
+use crate::status::{self, Event};
 
 /// Connecting and waiting for a reply; UxPlay answers within milliseconds.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -273,7 +274,7 @@ fn pair_with_pin(
                 return Ok(());
             }
             Some(_) => bail!("the receiver's key was replaced on the way: someone interferes"),
-            None => eprintln!("wrong PIN"),
+            None => status::report(&Event::WrongPin),
         }
     }
     bail!("PIN pairing failed")

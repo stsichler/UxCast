@@ -181,7 +181,7 @@ impl VideoStream {
                     return Ok(s);
                 }
                 Err(e) if i + 1 < attempts.len() => {
-                    eprintln!("warning: {}: {e:#}", attempt.warning)
+                    crate::status::warning!("{}: {e:#}", attempt.warning)
                 }
                 Err(e) => return Err(e),
             }

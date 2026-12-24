@@ -14,6 +14,7 @@ use ed25519_dalek::SigningKey;
 
 use crate::os;
 use crate::proto::{Target, Trust, random};
+use crate::status::{self, Event, warning};
 
 const KEY_TYPE: &str = "ed25519";
 
@@ -104,7 +105,7 @@ impl User {
     pub fn new(target: &Target, accept_new: bool) -> Result<Self> {
         let dir = config_dir();
         let own_key = own_key(dir.as_deref()).unwrap_or_else(|e| {
-            eprintln!("warning: cannot keep our key, receivers will not recognize us: {e:#}");
+            warning!("cannot keep our key, receivers will not recognize us: {e:#}");
             SigningKey::from_bytes(&random())
         });
         Ok(Self {
@@ -130,18 +131,25 @@ impl Trust for User {
             if keys.any(|k| k == key) {
                 return Ok(true);
             }
+            let key = for_comparison(key);
+            status::report(&Event::KeyChanged {
+                receiver: name,
+                key: &key,
+            });
             bail!(
                 "the key of {name:?} has CHANGED: this may be another device posing as it.\n\
                  If you know why (e.g. UxPlay was reinstalled), forget the old key:\n  \
                  uxcast forget {name:?}\n\
-                 Key it sent:\n{}",
-                for_comparison(key)
+                 Key it sent:\n{key}"
             );
         }
         // an address promises no name, and UxPlay's port changes
         match self.known.name_of(key) {
             Some(known_as) if self.by_address => {
-                println!("{name} is known as {known_as:?}");
+                status::report(&Event::KnownAs {
+                    receiver: name,
+                    known_as,
+                });
                 Ok(true)
             }
             _ => Ok(false),
@@ -153,16 +161,12 @@ impl Trust for User {
             self.remember(key);
             return Ok(());
         }
-        let name = &self.name;
-        eprintln!(
-            "{name:?} is not a known receiver. Its key:\n{}",
-            for_comparison(key)
-        );
-        if let Some(other) = self.known.name_of(key) {
-            eprintln!("This key is already known as {other:?}.");
-        }
         let answer = ask(
-            "Trust it from now on (yes/no)? ",
+            &Event::AskTrust {
+                receiver: &self.name,
+                key: &for_comparison(key),
+                known_as: self.known.name_of(key),
+            },
             "confirm the receiver once in a terminal, or use --accept-new",
         )?;
         if !answer.eq_ignore_ascii_case("yes") {
@@ -173,8 +177,10 @@ impl Trust for User {
     }
 
     fn ask_pin(&mut self) -> Result<String> {
-        let prompt = format!("PIN shown by {:?}: ", self.name);
-        ask(&prompt, "enter the receiver's PIN once in a terminal")
+        let question = Event::AskPin {
+            receiver: &self.name,
+        };
+        ask(&question, "enter the receiver's PIN once in a terminal")
     }
 
     fn remember(&mut self, key: &Key) {
@@ -182,15 +188,17 @@ impl Trust for User {
             return;
         }
         match self.known.add(key, &self.name) {
-            Ok(()) => println!("{:?} is now a known receiver", self.name),
-            Err(e) => eprintln!("warning: cannot remember the receiver: {e:#}"),
+            Ok(()) => status::report(&Event::Trusted {
+                receiver: &self.name,
+            }),
+            Err(e) => warning!("cannot remember the receiver: {e:#}"),
         }
     }
 
     fn warn_guessable(&mut self) {
         if !self.warned {
-            eprintln!(
-                "warning: {:?} has a key that others can compute, so they can pose as it; \
+            warning!(
+                "{:?} has a key that others can compute, so they can pose as it; \
                  start UxPlay with -key",
                 self.name
             );
@@ -221,14 +229,16 @@ pub fn forget(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn ask(prompt: &str, without_terminal: &str) -> Result<String> {
+fn ask(question: &Event, without_terminal: &str) -> Result<String> {
     let stdin = std::io::stdin();
-    if !stdin.is_terminal() {
+    if !status::is_json() && !stdin.is_terminal() {
         bail!("unknown receiver: {without_terminal}");
     }
-    eprint!("{prompt}");
+    status::report(question);
     let mut line = String::new();
-    stdin.read_line(&mut line)?;
+    if stdin.read_line(&mut line)? == 0 {
+        bail!("no answer");
+    }
     Ok(line.trim().to_string())
 }
 

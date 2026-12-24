@@ -10,6 +10,7 @@ mod heap_count;
 mod media;
 mod os;
 mod proto;
+mod status;
 mod tray;
 mod trust;
 
@@ -49,6 +50,9 @@ enum Command {
         /// Trust an unknown receiver without asking
         #[arg(long)]
         accept_new: bool,
+        /// For programs: report as JSON lines, take answers and `stop` from standard input
+        #[arg(long)]
+        json: bool,
         /// Stop after this time
         #[arg(short, long, value_name = "SECONDS")]
         time: Option<f64>,
@@ -231,7 +235,12 @@ fn main() {
     let code = match run(cli) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("Error: {e:?}");
+            let message = if status::is_json() {
+                format!("{e:#}")
+            } else {
+                format!("{e:?}")
+            };
+            status::report(&status::Event::Error { message });
             1
         }
     };
@@ -265,19 +274,25 @@ fn run(cli: Cli) -> Result<()> {
         Command::Cast {
             receiver,
             accept_new,
+            json,
             time,
             latency,
             media,
             dump,
-        } => cast::run(&cast::Options {
-            receiver: receiver.as_deref(),
-            accept_new,
-            time,
-            latency: Duration::from_millis(latency),
-            video: media.video().as_ref(),
-            audio: media.audio().as_ref(),
-            dump: dump.as_deref(),
-        }),
+        } => {
+            if json {
+                status::use_json();
+            }
+            cast::run(&cast::Options {
+                receiver: receiver.as_deref(),
+                accept_new,
+                time,
+                latency: Duration::from_millis(latency),
+                video: media.video().as_ref(),
+                audio: media.audio().as_ref(),
+                dump: dump.as_deref(),
+            })
+        }
     }
 }
 

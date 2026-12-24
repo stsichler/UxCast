@@ -58,7 +58,7 @@ impl TimingServer {
                                     | ErrorKind::Interrupted
                             ) => {}
                         Err(e) => {
-                            eprintln!("timing port: {e}");
+                            crate::status::warning!("timing port: {e}");
                             break;
                         }
                     }
