@@ -24,6 +24,7 @@ use super::screen::{self, Device, Screen, TestPattern};
 use super::{Agile, ComThread, from_mf_time, join_within, mf_time};
 use crate::media::FRAME_BUFFER;
 use crate::media::bitstream::Codec;
+use crate::media::monitors;
 use crate::media::screen_clock::{self, ScreenClock};
 use crate::media::video::{FIRST_FRAME_TIMEOUT, VideoConfig, VideoSource};
 
@@ -81,7 +82,7 @@ pub fn open(cfg: &VideoConfig) -> Result<(Capture, Vec<Attempt>)> {
         let names: Vec<_> = all.iter().map(|(c, e)| e.name(*c)).collect();
         bail!("no video encoder found ({})", names.join(", "));
     }
-    if let Ok(screen) = screen::primary_adapter() {
+    if let Ok(screen) = screen::adapter_of(monitors::find(&cfg.part)?) {
         prefer_adapter(&mut found, screen);
     }
     let attempts = found.into_iter().map(|(codec, encoder, _)| Attempt {
@@ -410,7 +411,7 @@ impl Session {
         let output = (cfg.width, cfg.height);
         let (device, source) = match cfg.source {
             VideoSource::Screen => {
-                let (d, s) = Screen::open()?;
+                let (d, s) = Screen::open(monitors::find(&cfg.part)?)?;
                 (d, Source::Screen(s))
             }
             VideoSource::Test => {

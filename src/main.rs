@@ -20,7 +20,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
-#[cfg(target_os = "linux")]
 use media::sources::Part;
 use media::{AudioConfig, AudioSource, CodecChoice, Encoder, VideoConfig, VideoSource, Zoom};
 
@@ -65,8 +64,11 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         dump: Option<PathBuf>,
     },
-    /// List monitors and windows for --monitor and --window
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "List monitors and windows for --monitor and --window"
+    )]
+    #[cfg_attr(windows, doc = "List monitors for --monitor")]
     Sources {
         /// Print JSON instead of a table
         #[arg(long)]
@@ -108,14 +110,20 @@ struct MediaArgs {
     /// Video source
     #[arg(long, value_enum, value_name = "SOURCE", default_value_t = VideoSource::Screen)]
     video: VideoSource,
-    /// Only this monitor (see `sources`); on Wayland `ask`: the desktop asks which one
-    #[cfg(target_os = "linux")]
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["window", "no_video"])]
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "Only this monitor (see `sources`); on Wayland `ask`: the desktop asks which one"
+    )]
+    #[cfg_attr(
+        windows,
+        doc = "This monitor (see `sources`) instead of the primary one"
+    )]
+    #[arg(long, value_name = "NAME", conflicts_with = "no_video")]
     monitor: Option<String>,
     /// Only this window: its title, part of it, or its id (see `sources`); on Wayland `ask`: the
     /// desktop asks which one
     #[cfg(target_os = "linux")]
-    #[arg(long, value_name = "TITLE", conflicts_with = "no_video")]
+    #[arg(long, value_name = "TITLE", conflicts_with_all = ["monitor", "no_video"])]
     window: Option<String>,
     /// Audio source
     #[arg(long, value_enum, value_name = "SOURCE", default_value_t = AudioSource::Monitor)]
@@ -148,12 +156,15 @@ struct MediaArgs {
 
 impl MediaArgs {
     fn video(&self) -> Option<VideoConfig> {
+        #[cfg(target_os = "linux")]
+        let window = self.window.as_deref();
+        #[cfg(windows)]
+        let window: Option<&str> = None;
         (!self.no_video).then(|| VideoConfig {
             source: self.video,
-            #[cfg(target_os = "linux")]
-            part: match (&self.monitor, &self.window) {
+            part: match (&self.monitor, window) {
                 (Some(name), _) => Part::Monitor(name.as_str().into()),
-                (_, Some(title)) => Part::Window(title.as_str().into()),
+                (_, Some(title)) => Part::Window(title.into()),
                 _ => Part::All,
             },
             codec: self.codec,
@@ -256,7 +267,6 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Scan { json, timeout } => cmd_scan(json, timeout),
-        #[cfg(target_os = "linux")]
         Command::Sources { json } => cmd_sources(json),
         Command::Capture { time, media, dump } => capture::run(
             time,
@@ -296,7 +306,6 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn cmd_sources(json: bool) -> Result<()> {
     let sources = media::list_sources()?;
     if json {
@@ -315,7 +324,9 @@ fn cmd_sources(json: bool) -> Result<()> {
         let primary = if m.primary { "  (primary)" } else { "" };
         println!("  {}  {}x{}{primary}", m.name, m.width, m.height);
     }
-    println!("Windows:");
+    if !windows.is_empty() {
+        println!("Windows:");
+    }
     for w in windows {
         println!("  {}  {}  ({})", w.id, w.title, w.program);
     }

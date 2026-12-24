@@ -147,8 +147,8 @@ x264 and OpenH264; releases leave them out because of patents.
 uxcast scan                       # list receivers
 uxcast cast                       # mirror to the only receiver, until Ctrl+C
 uxcast cast "Living Room" -t 60   # to a named receiver, for 60 s
-uxcast sources                    # list monitors and windows (Linux)
-uxcast cast --window "Player"     # only the window with this in its title
+uxcast sources                    # list monitors and (Linux) windows
+uxcast cast --window "Player"     # only the window with this in its title (Linux)
 uxcast capture -t 5               # test capture and encoding, no receiver
 ```
 

@@ -61,6 +61,7 @@ pub fn monitor<'a>(all: &'a [Monitor], name: &str) -> Result<&'a Monitor> {
 
 /// The window with this id or title; part of the title will do if only one
 /// window has it.
+#[cfg(any(test, target_os = "linux"))]
 pub fn window<'a>(all: &'a [Window], wanted: &str) -> Result<&'a Window> {
     if let Some(found) = all.iter().find(|w| w.id == wanted) {
         return Ok(found);

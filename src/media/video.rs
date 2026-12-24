@@ -28,7 +28,7 @@ pub enum VideoSource {
         target_os = "linux",
         doc = "The screen: Wayland in a Wayland session, else X11"
     )]
-    #[cfg_attr(windows, doc = "The primary monitor")]
+    #[cfg_attr(windows, doc = "The primary monitor, or the one of --monitor")]
     Screen,
     /// X11 screen ($DISPLAY)
     #[cfg(target_os = "linux")]
@@ -62,7 +62,6 @@ pub enum Zoom {
 #[derive(Clone, Debug)]
 pub struct VideoConfig {
     pub source: VideoSource,
-    #[cfg(target_os = "linux")]
     pub part: super::sources::Part,
     pub codec: CodecChoice,
     pub encoder: Encoder,
@@ -80,7 +79,6 @@ impl Default for VideoConfig {
     fn default() -> Self {
         Self {
             source: VideoSource::Screen,
-            #[cfg(target_os = "linux")]
             part: Default::default(),
             codec: CodecChoice::Auto,
             encoder: Encoder::Auto,

@@ -10,6 +10,9 @@ use anyhow::Result;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 
+use crate::media::monitors;
+use crate::media::sources::Part;
+
 use super::element_exists;
 use super::video::{Encoder, Route, VideoConfig, VideoSource, crop_and_borders};
 
@@ -26,23 +29,26 @@ const D3D11_MEMORY: &str = "(memory:D3D11Memory)";
 /// Name of the element that captures the screen.
 const CAPTURE: &str = "capture";
 
-/// The screen to capture: the primary monitor.
-pub struct Screen;
+/// The screen to capture: a monitor, by default the primary one.
+pub struct Screen(Option<monitors::Handle>);
 
 impl Screen {
-    pub fn open(_source: VideoSource) -> Result<Self> {
-        Ok(Self)
+    pub fn open(_source: VideoSource, part: &Part) -> Result<Self> {
+        Ok(Self(monitors::find(part)?))
     }
 
     /// Pipeline source with frames in system memory.
     pub fn source(&self, fps: u32) -> String {
-        Self::capture(fps, "")
+        self.capture(fps, "")
     }
 
     /// `memory`: caps feature of the frames.
-    fn capture(fps: u32, memory: &str) -> String {
+    fn capture(&self, fps: u32, memory: &str) -> String {
+        let monitor = self
+            .0
+            .map_or(String::new(), |m| format!("monitor-handle={m} "));
         format!(
-            "d3d11screencapturesrc name={CAPTURE} show-cursor=true \
+            "d3d11screencapturesrc name={CAPTURE} {monitor}show-cursor=true \
              ! video/x-raw{memory},framerate={fps}/1,pixel-aspect-ratio=1/1"
         )
     }
@@ -71,14 +77,17 @@ pub fn gpu_routes(
     screen: Option<&Screen>,
     encoder: Encoder,
 ) -> Vec<(Route, &'static str)> {
-    if screen.is_none() || !encoder.is_hardware() || !element_exists("d3d11convert") {
+    let Some(screen) = screen else {
+        return Vec::new();
+    };
+    if !encoder.is_hardware() || !element_exists("d3d11convert") {
         return Vec::new();
     }
     // Frames stay in graphics memory; `videocrop` only marks the part to keep
     let (w, h) = (cfg.width, cfg.height);
     let (crop, borders) = crop_and_borders(cfg.zoom);
     let route = Route {
-        source: Screen::capture(cfg.fps, D3D11_MEMORY),
+        source: screen.capture(cfg.fps, D3D11_MEMORY),
         convert: format!(
             "{crop}d3d11convert add-borders={borders} \
              ! video/x-raw{D3D11_MEMORY},format=NV12,width={w},height={h},pixel-aspect-ratio=1/1"

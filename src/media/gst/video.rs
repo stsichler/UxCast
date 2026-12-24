@@ -261,10 +261,7 @@ impl VideoConfig {
             );
             return Ok((src, None));
         }
-        #[cfg(target_os = "linux")]
         let screen = Screen::open(self.source, &self.part)?;
-        #[cfg(windows)]
-        let screen = Screen::open(self.source)?;
         Ok((screen.source(fps), Some(screen)))
     }
 
@@ -783,7 +780,6 @@ mod tests {
         }
         let _hardware = encoder.is_hardware().then(hardware_encoder);
         let cfg = VideoConfig {
-            #[cfg(target_os = "linux")]
             part: Default::default(),
             source: VideoSource::Test,
             codec: match codec {

@@ -23,11 +23,12 @@ mod gst;
 mod h264;
 #[cfg(any(test, not(gst)))]
 mod h265;
+#[cfg(windows)]
+mod monitors;
 #[cfg(all(windows, not(gst)))]
 mod native;
 #[cfg(windows)]
 mod screen_clock;
-#[cfg(target_os = "linux")]
 pub mod sources;
 mod video;
 
@@ -50,6 +51,8 @@ pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
 pub use backend::list_sources;
 pub use backend::{Encoder, init};
 pub use bitstream::{Codec, parameter_sets, write_annex_b};
+#[cfg(windows)]
+pub use monitors::list_sources;
 pub use video::{
     CodecChoice, FRAME_BUFFER, VideoConfig, VideoFrame, VideoSource, VideoStream, Zoom,
 };

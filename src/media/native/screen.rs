@@ -1,4 +1,4 @@
-//! Pictures to encode: the primary monitor (Desktop Duplication) or a moving
+//! Pictures to encode: a monitor (Desktop Duplication) or a moving
 //! test pattern, each in a texture that keeps the newest picture.
 
 use anyhow::{Context, Result, bail};
@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::core::{HRESULT, Interface};
 
 use super::cursor::Cursor;
+use crate::media::monitors::Handle;
 
 /// How long to wait for the first picture of the screen, in ms.
 const FIRST_PICTURE_MS: u32 = 500;
@@ -203,7 +204,7 @@ fn picture_desc(size: (u32, u32)) -> D3D11_TEXTURE2D_DESC {
     }
 }
 
-/// The primary monitor, with the device of its adapter.
+/// A monitor, with the device of its adapter.
 pub struct Screen {
     output: IDXGIOutput1,
     duplication: Option<IDXGIOutputDuplication>,
@@ -241,15 +242,18 @@ impl Pictures {
     }
 }
 
-/// The output at the origin of the desktop and its adapter.
-fn primary_output() -> Result<(IDXGIAdapter1, IDXGIOutput1)> {
+/// The output of a monitor and its adapter; `None`: the primary monitor, which
+/// is at the origin of the desktop.
+fn find_output(monitor: Option<Handle>) -> Result<(IDXGIAdapter1, IDXGIOutput1)> {
     for (adapter, _) in adapters()? {
         let mut o = 0;
         // SAFETY: plain values
         unsafe {
             while let Ok(output) = adapter.EnumOutputs(o) {
-                let r = output.GetDesc()?.DesktopCoordinates;
-                if (r.left, r.top) == (0, 0) {
+                let desc = output.GetDesc()?;
+                let r = desc.DesktopCoordinates;
+                let primary = (r.left, r.top) == (0, 0);
+                if monitor.map_or(primary, |m| desc.Monitor.0 as Handle == m) {
                     return Ok((adapter, output.cast()?));
                 }
                 o += 1;
@@ -259,14 +263,14 @@ fn primary_output() -> Result<(IDXGIAdapter1, IDXGIOutput1)> {
     bail!("no monitor found")
 }
 
-/// LUID of the adapter that has the primary monitor.
-pub fn primary_adapter() -> Result<u64> {
-    luid(&primary_output()?.0)
+/// LUID of the adapter that has this monitor; `None`: the primary one.
+pub fn adapter_of(monitor: Option<Handle>) -> Result<u64> {
+    luid(&find_output(monitor)?.0)
 }
 
 impl Screen {
-    pub fn open() -> Result<(Device, Self)> {
-        let (adapter, output) = primary_output()?;
+    pub fn open(monitor: Option<Handle>) -> Result<(Device, Self)> {
+        let (adapter, output) = find_output(monitor)?;
         let device = Device::new(&adapter)?;
         let duplication = duplicate(&output, &device).context("cannot capture the screen")?;
         // SAFETY: plain values
