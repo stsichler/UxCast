@@ -5,28 +5,21 @@
 //! are brought into one form: a picture to blend, and below it in the same
 //! texture one of bits to invert afterwards.
 
-use anyhow::{Context, Result};
-use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D::*;
+use super::screen::Device;
+use super::shader::Shader;
+use anyhow::Result;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::core::{PCSTR, s};
-
-use super::screen::Device;
 
 /// Size of the texture for pointers; it grows if one is larger.
 const SIDE: u32 = 256;
 
-const SHADERS: &str = "
+/// Constants: position and height of the pointer.
+const SHADER: &str = "
 Texture2D<float4> screen : register(t0);
 Texture2D<float4> pointer : register(t1);
 cbuffer Place : register(b0) { int2 origin; int height; int unused; };
-
-// One triangle that covers the viewport
-float4 corner(uint id : SV_VertexID) : SV_Position {
-    return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1);
-}
 
 float4 colour(float4 position : SV_Position) : SV_Target {
     int2 at = int2(position.xy);
@@ -38,34 +31,6 @@ float4 colour(float4 position : SV_Position) : SV_Target {
     return float4(result / 255.0, 1);
 }
 ";
-
-fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
-    let mut code = None;
-    // SAFETY: the source has the given length
-    unsafe {
-        D3DCompile(
-            SHADERS.as_ptr().cast(),
-            SHADERS.len(),
-            PCSTR::null(),
-            None,
-            None,
-            entry,
-            target,
-            0,
-            0,
-            &mut code,
-            None,
-        )
-    }
-    .context("cannot compile shader")?;
-    code.context("no shader")
-}
-
-/// The code in `blob`.
-fn bytes(blob: &ID3DBlob) -> &[u8] {
-    // SAFETY: the blob owns that memory
-    unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
-}
 
 /// Texture for pointers up to `side` pixels wide and high.
 fn texture(
@@ -139,10 +104,7 @@ fn convert(shape: &DXGI_OUTDUPL_POINTER_SHAPE_INFO, raw: &[u8], out: &mut Vec<u8
 }
 
 pub struct Cursor {
-    corner: ID3D11VertexShader,
-    colour: ID3D11PixelShader,
-    /// Position and height of the pointer.
-    place: ID3D11Buffer,
+    shader: Shader<[i32; 4]>,
     texture: ID3D11Texture2D,
     view: Option<ID3D11ShaderResourceView>,
     side: u32,
@@ -156,27 +118,9 @@ pub struct Cursor {
 impl Cursor {
     pub fn new(device: &Device) -> Result<Self> {
         let (texture, view) = texture(device, SIDE)?;
-        let (mut corner, mut colour, mut place) = (None, None, None);
-        let desc = D3D11_BUFFER_DESC {
-            ByteWidth: size_of::<[i32; 4]>() as u32,
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-            ..Default::default()
-        };
-        // SAFETY: valid pointers
-        unsafe {
-            let d = &device.device;
-            let code = compile(s!("corner"), s!("vs_4_0"))?;
-            d.CreateVertexShader(bytes(&code), None, Some(&mut corner))?;
-            let code = compile(s!("colour"), s!("ps_4_0"))?;
-            d.CreatePixelShader(bytes(&code), None, Some(&mut colour))?;
-            d.CreateBuffer(&desc, None, Some(&mut place))?;
-        }
         let bytes = (SIDE * SIDE * 4) as usize;
         Ok(Self {
-            corner: corner.context("no shader")?,
-            colour: colour.context("no shader")?,
-            place: place.context("no buffer")?,
+            shader: Shader::new(device, SHADER)?,
             texture,
             view,
             side: SIDE,
@@ -268,30 +212,9 @@ impl Cursor {
             return;
         };
         let place = [x, y, h as i32, 0];
-        let viewport = D3D11_VIEWPORT {
-            TopLeftX: x as f32,
-            TopLeftY: y as f32,
-            Width: w as f32,
-            Height: h as f32,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
-        // SAFETY: valid objects of the same device
-        unsafe {
-            let c = &device.context;
-            c.UpdateSubresource(&self.place, 0, None, place.as_ptr().cast(), 0, 0);
-            c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            c.VSSetShader(&self.corner, None);
-            c.PSSetShader(&self.colour, None);
-            c.PSSetConstantBuffers(0, Some(&[Some(self.place.clone())]));
-            c.PSSetShaderResources(0, Some(&[below.clone(), self.view.clone()]));
-            c.OMSetRenderTargets(Some(std::slice::from_ref(target)), None);
-            c.RSSetViewports(Some(&[viewport]));
-            c.Draw(3, 0);
-            // Both pictures are used elsewhere, too
-            c.OMSetRenderTargets(None, None);
-            c.PSSetShaderResources(0, Some(&[None, None]));
-        }
+        let pictures = [below.clone(), self.view.clone()];
+        self.shader
+            .draw(device, &place, pictures, target, (x, y, w, h));
     }
 }
 
@@ -338,9 +261,7 @@ mod tests {
     /// Draws on red, at the left edge with one pixel outside.
     #[test]
     fn draws_pointers() {
-        let Some(device) = Device::for_test() else {
-            return;
-        };
+        let device = Device::first().unwrap();
         let mut cursor = Cursor::new(&device).unwrap();
         let (shape, raw) = monochrome();
         cursor.raw = raw;

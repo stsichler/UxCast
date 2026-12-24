@@ -353,6 +353,7 @@ struct ViaMemory {
     /// Scaled frame in graphics memory.
     frame: ID3D11Texture2D,
     staging: ID3D11Texture2D,
+    size: (u32, u32),
 }
 
 /// The way of encoded frames from the encoder to the caller.
@@ -423,7 +424,9 @@ impl Session {
             let (mut token, mut manager) = (0, None);
             MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
             let manager = manager.context("no device manager")?;
-            manager.ResetDevice(&device.device, token)?;
+            if device.video {
+                manager.ResetDevice(&device.device, token)?;
+            }
             let mut p = std::ptr::null_mut();
             MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocatorEx::IID, &mut p)?;
             (manager, IMFVideoSampleAllocatorEx::from_raw(p))
@@ -431,7 +434,7 @@ impl Session {
         // In graphics memory if the encoder is on the screen's adapter
         let same = found.adapter.is_none_or(|a| a == device.adapter);
         let mut mft = None;
-        if same && found.adapter.is_some() {
+        if same && found.adapter.is_some() && device.video {
             mft = Mft::start(found, codec, cfg, Some(&manager)).ok();
         }
         let gpu = mft.is_some();
@@ -442,12 +445,13 @@ impl Session {
         let memory = if gpu {
             None
         } else {
+            let (format, height) = scaler.output_format(cfg.height);
             let mut desc = D3D11_TEXTURE2D_DESC {
                 Width: cfg.width,
-                Height: cfg.height,
+                Height: height,
                 MipLevels: 1,
                 ArraySize: 1,
-                Format: DXGI_FORMAT_NV12,
+                Format: format,
                 SampleDesc: DXGI_SAMPLE_DESC {
                     Count: 1,
                     Quality: 0,
@@ -461,7 +465,11 @@ impl Session {
             desc.BindFlags = 0;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
             let staging = device.texture(&desc)?;
-            Some(ViaMemory { frame, staging })
+            Some(ViaMemory {
+                frame,
+                staging,
+                size: output,
+            })
         };
         // SAFETY: plain values
         unsafe {
@@ -591,26 +599,18 @@ impl Session {
                 let mut texture = std::ptr::null_mut();
                 dxgi.GetResource(&ID3D11Texture2D::IID, &mut texture)?;
                 let texture = ID3D11Texture2D::from_raw(texture);
-                return self.scaler.blit(&texture, dxgi.GetSubresourceIndex()?);
+                let slice = dxgi.GetSubresourceIndex()?;
+                return self.scaler.blit(&self.device, &texture, slice);
             };
-            self.scaler.blit(&memory.frame, 0)?;
+            self.scaler.blit(&self.device, &memory.frame, 0)?;
             let c = &self.device.context;
             c.CopyResource(&memory.staging, &memory.frame);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             c.Map(&memory.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-            let copied = copy_nv12(&buffer, &mapped, self.scaler_size());
+            let copied = copy_nv12(&buffer, &mapped, memory.size);
             c.Unmap(&memory.staging, 0);
             copied
         }
-    }
-
-    fn scaler_size(&self) -> (u32, u32) {
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        if let Some(m) = &self.memory {
-            // SAFETY: valid pointer
-            unsafe { m.frame.GetDesc(&mut desc) };
-        }
-        (desc.Width, desc.Height)
     }
 }
 
@@ -639,8 +639,7 @@ impl Drop for Session {
 
 fn new_scaler(device: &Device, source: &Source, cfg: &VideoConfig) -> Result<Scaler> {
     Scaler::new(
-        &device.device,
-        &device.context,
+        device,
         source.picture(),
         source.size(),
         (cfg.width, cfg.height),
@@ -741,7 +740,6 @@ mod tests {
             eprintln!("{encoder:?} {codec:?} not available, skipped");
             return None;
         }
-        Device::for_test()?;
         let codec = match codec {
             Codec::H264 => CodecChoice::H264,
             Codec::H265 => CodecChoice::H265,

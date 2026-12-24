@@ -7,23 +7,37 @@ use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::core::Interface;
+use windows::core::{HRESULT, Interface};
 
 use super::cursor::Cursor;
 
 /// How long to wait for the first picture of the screen, in ms.
 const FIRST_PICTURE_MS: u32 = 500;
 
-/// A Direct3D 11 device with video support.
+/// A Direct3D 11 device.
 pub struct Device {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
     /// The adapter's LUID, as Media Foundation gives it.
     pub adapter: u64,
+    /// Whether it has a video processor. The driver of Windows for machines
+    /// without graphics card (e.g. virtual ones) has none.
+    pub video: bool,
 }
 
 impl Device {
     fn new(adapter: &IDXGIAdapter1) -> Result<Self> {
+        match Self::with(adapter, true) {
+            Err(e) if has_code(&e, DXGI_ERROR_UNSUPPORTED) => Self::with(adapter, false),
+            device => device,
+        }
+    }
+
+    fn with(adapter: &IDXGIAdapter1, video: bool) -> Result<Self> {
+        let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        if video {
+            flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        }
         // SAFETY: valid pointers
         unsafe {
             let (mut device, mut context) = (None, None);
@@ -31,7 +45,7 @@ impl Device {
                 adapter,
                 D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                flags,
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -48,6 +62,7 @@ impl Device {
                 device,
                 context: context.context("no device context")?,
                 adapter: luid(adapter)?,
+                video,
             })
         }
     }
@@ -58,21 +73,13 @@ impl Device {
         Self::new(&adapters.first().context("no graphics adapter")?.0)
     }
 
-    /// None on machines without graphics card, e.g. those of GitHub: the
-    /// driver of Windows for them has no video support.
+    /// Like that of a machine without graphics card.
     #[cfg(test)]
-    pub fn for_test() -> Option<Self> {
-        let unsupported = |e: &anyhow::Error| {
-            e.downcast_ref::<windows::core::Error>()
-                .is_some_and(|e| e.code() == DXGI_ERROR_UNSUPPORTED)
-        };
-        match Self::first() {
-            Err(e) if unsupported(&e) => {
-                eprintln!("no graphics card with video support, skipped");
-                None
-            }
-            device => Some(device.unwrap()),
-        }
+    pub fn without_video() -> Result<Self> {
+        Self::with(
+            &adapters()?.first().context("no graphics adapter")?.0,
+            false,
+        )
     }
 
     /// To read `texture` in shaders.
@@ -113,7 +120,7 @@ impl Device {
         Ok(picture)
     }
 
-    /// The pixels of a picture (BGRA).
+    /// The bytes of a picture (BGRA or one byte per pixel).
     #[cfg(test)]
     pub fn read(&self, picture: &ID3D11Texture2D) -> Result<Vec<u8>> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -129,12 +136,20 @@ impl Device {
             self.context
                 .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             let mut pixels = Vec::new();
+            let bytes = if desc.Format == DXGI_FORMAT_R8_UNORM {
+                1
+            } else {
+                4
+            };
             for row in 0..desc.Height as usize {
                 let data = mapped
                     .pData
                     .cast::<u8>()
                     .add(row * mapped.RowPitch as usize);
-                pixels.extend(std::slice::from_raw_parts(data, desc.Width as usize * 4));
+                pixels.extend(std::slice::from_raw_parts(
+                    data,
+                    desc.Width as usize * bytes,
+                ));
             }
             self.context.Unmap(&staging, 0);
             Ok(pixels)
@@ -340,8 +355,12 @@ impl Screen {
 
 /// Whether Windows took the screen away; capturing again may work.
 fn access_lost(e: &anyhow::Error) -> bool {
+    has_code(e, DXGI_ERROR_ACCESS_LOST)
+}
+
+fn has_code(e: &anyhow::Error, code: HRESULT) -> bool {
     e.downcast_ref::<windows::core::Error>()
-        .is_some_and(|e| e.code() == DXGI_ERROR_ACCESS_LOST)
+        .is_some_and(|e| e.code() == code)
 }
 
 fn duplicate(output: &IDXGIOutput1, device: &Device) -> Result<IDXGIOutputDuplication> {

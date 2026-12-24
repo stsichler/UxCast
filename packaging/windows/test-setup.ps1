@@ -1,4 +1,4 @@
-# Installs UxCast with the given setup, runs it, installs it once more, and removes it.
+# Installs UxCast with the given setup, runs it, installs it once more, captures, and removes it.
 # Changes the system: for CI or the Windows Sandbox. test-setup.ps1 SETUP_EXE [LOG_FOLDER]
 param([Parameter(Mandatory)] [string]$Setup, [string]$Logs = $env:TEMP)
 $ErrorActionPreference = 'Stop'
@@ -18,6 +18,11 @@ foreach ($round in 'install', 'install-again') {
     $version = & "$app\uxcast.exe" --version
     Assert "${round}: runs ($version)" ($LASTEXITCODE -eq 0 -and $version -match '^uxcast \d')
     Assert "${round}: in Path once" (@((Get-SystemPath) -split ';' | Where-Object { $_ -eq $app }).Count -eq 1)
+}
+foreach ($source in 'test', 'screen') {
+    $lines = & "$app\uxcast.exe" capture -t 4 --no-audio --video $source 2>&1 | ForEach-Object { "$_" }
+    $lines
+    Assert "captures: $source" ($LASTEXITCODE -eq 0 -and "$lines" -match 'video: H.26[45] .* (\d+) frames' -and [int]$Matches[1] -ge 20)
 }
 Assert 'license texts' ((Test-Path "$app\LICENSE.txt") -and (Test-Path "$app\THIRD-PARTY-LICENSES.txt"))
 Invoke-Setup "$app\unins000.exe" 'uninstall'

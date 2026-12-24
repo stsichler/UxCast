@@ -1,21 +1,163 @@
-//! Scaling and colour conversion in graphics memory: the video processor of
-//! Direct3D 11 turns the picture of the screen into an NV12 frame of the
-//! output size.
+//! Scaling and colour conversion: the video processor of Direct3D 11 turns the
+//! picture of the screen into an NV12 frame of the output size, in graphics
+//! memory. Where there is none, a shader does it, for frames in system memory.
 
 use std::mem::ManuallyDrop;
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL;
+use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Interface;
 
+use super::screen::Device;
+use super::shader::Shader;
 use crate::media::video::Zoom;
 
 /// Output frames that get a view; the encoder's pool has fewer.
 const OUTPUTS: usize = 16;
 
-pub struct Scaler {
+pub enum Scaler {
+    Processor(Processor),
+    Shader(ShaderScaler),
+}
+
+impl Scaler {
+    /// From `input` (a picture of `input_size`) to frames of `output_size`.
+    pub fn new(
+        device: &Device,
+        input: &ID3D11Texture2D,
+        input_size: (u32, u32),
+        output_size: (u32, u32),
+        zoom: Zoom,
+        fps: u32,
+    ) -> Result<Self> {
+        let sizes = (input_size, output_size);
+        Ok(if device.video {
+            Self::Processor(Processor::new(device, input, sizes, zoom, fps)?)
+        } else {
+            Self::Shader(ShaderScaler::new(device, input, sizes, zoom)?)
+        })
+    }
+
+    /// Format and height of a texture for frames of `height`.
+    pub fn output_format(&self, height: u32) -> (DXGI_FORMAT, u32) {
+        match self {
+            Self::Processor(_) => (DXGI_FORMAT_NV12, height),
+            // The same bytes, but any driver can draw into it
+            Self::Shader(_) => (DXGI_FORMAT_R8_UNORM, height / 2 * 3),
+        }
+    }
+
+    /// Draw the picture into `slice` of `output`.
+    pub fn blit(&mut self, device: &Device, output: &ID3D11Texture2D, slice: u32) -> Result<()> {
+        match self {
+            Self::Processor(p) => p.blit(output, slice),
+            Self::Shader(s) => s.blit(device, output),
+        }
+    }
+}
+
+/// Brightness in the upper two thirds, below it Cb and Cr in turns. BT.709,
+/// 16-235 like the video processor.
+const NV12: &str = "
+Texture2D<float4> picture : register(t0);
+SamplerState between : register(s0);
+cbuffer Areas : register(b0) {
+    float4 dest; // left, top, right, bottom
+    float2 scale, offset; // from the output to 0..1 in the picture
+    float height; float3 unused;
+};
+
+float3 rgb(float2 at) {
+    return picture.SampleLevel(between, at * scale + offset, 0).rgb;
+}
+
+bool outside(float2 at) {
+    return any(at < dest.xy) || any(at > dest.zw);
+}
+
+static const float3 WEIGHTS = float3(0.2126, 0.7152, 0.0722);
+
+float colour(float4 position : SV_Position) : SV_Target {
+    float2 at = position.xy;
+    [branch] if (at.y < height) {
+        if (outside(at)) return 16 / 255.0;
+        return (16 + 219 * dot(rgb(at), WEIGHTS)) / 255;
+    }
+    // Colours belong to the left one of two pixels, between two rows
+    float2 block = float2(floor(at.x / 2), floor(at.y - height)) * 2;
+    if (outside(block + 1)) return 128 / 255.0;
+    float3 c = (rgb(block + float2(0, 1)) + rgb(block + 1)) / 2;
+    float y = dot(c, WEIGHTS);
+    bool blue = frac(at.x / 2) < 0.5;
+    return (128 + 224 * (blue ? (c.b - y) / 1.8556 : (c.r - y) / 1.5748)) / 255;
+}
+";
+
+/// Constants of the shader.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Areas {
+    dest: [f32; 4],
+    scale: [f32; 2],
+    offset: [f32; 2],
+    height: f32,
+    unused: [f32; 3],
+}
+
+pub struct ShaderScaler {
+    shader: Shader<Areas>,
+    areas: Areas,
+    input: Option<ID3D11ShaderResourceView>,
+    size: (u32, u32),
+    output: Option<(ID3D11Texture2D, Option<ID3D11RenderTargetView>)>,
+}
+
+impl ShaderScaler {
+    fn new(
+        device: &Device,
+        input: &ID3D11Texture2D,
+        (input_size, size): ((u32, u32), (u32, u32)),
+        zoom: Zoom,
+    ) -> Result<Self> {
+        let (s, d) = rects(input_size, size, zoom);
+        let axis = |s0: i32, s1: i32, d0: i32, d1: i32, size: u32| {
+            let scale = (s1 - s0) as f32 / (d1 - d0) as f32;
+            let size = size as f32;
+            (scale / size, (s0 as f32 - d0 as f32 * scale) / size)
+        };
+        let (sx, ox) = axis(s.left, s.right, d.left, d.right, input_size.0);
+        let (sy, oy) = axis(s.top, s.bottom, d.top, d.bottom, input_size.1);
+        Ok(Self {
+            shader: Shader::new(device, NV12)?,
+            areas: Areas {
+                dest: [d.left, d.top, d.right, d.bottom].map(|v| v as f32),
+                scale: [sx, sy],
+                offset: [ox, oy],
+                height: size.1 as f32,
+                unused: [0.0; 3],
+            },
+            input: device.shader_view(input)?,
+            size,
+            output: None,
+        })
+    }
+
+    fn blit(&mut self, device: &Device, output: &ID3D11Texture2D) -> Result<()> {
+        if self.output.as_ref().is_none_or(|(t, _)| t != output) {
+            self.output = Some((output.clone(), device.target_view(output)?));
+        }
+        let target = self.output.as_ref().and_then(|(_, view)| view.clone());
+        let area = (0, 0, self.size.0, self.size.1 / 2 * 3);
+        let pictures = [self.input.clone()];
+        self.shader
+            .draw(device, &self.areas, pictures, &target, area);
+        Ok(())
+    }
+}
+
+pub struct Processor {
     device: ID3D11VideoDevice,
     context: ID3D11VideoContext,
     enumerator: ID3D11VideoProcessorEnumerator,
@@ -63,21 +205,18 @@ fn rects(input: (u32, u32), output: (u32, u32), zoom: Zoom) -> (RECT, RECT) {
     }
 }
 
-impl Scaler {
-    /// From `input` (a picture of `input_size`) to frames of `output_size`.
-    pub fn new(
-        device: &ID3D11Device,
-        context: &ID3D11DeviceContext,
+impl Processor {
+    fn new(
+        device: &Device,
         input: &ID3D11Texture2D,
-        input_size: (u32, u32),
-        output_size: (u32, u32),
+        (input_size, output_size): ((u32, u32), (u32, u32)),
         zoom: Zoom,
         fps: u32,
     ) -> Result<Self> {
         // SAFETY: plain values and valid pointers
         unsafe {
-            let video: ID3D11VideoDevice = device.cast().context("no video processor")?;
-            let video_context: ID3D11VideoContext = context.cast()?;
+            let video: ID3D11VideoDevice = device.device.cast().context("no video processor")?;
+            let video_context: ID3D11VideoContext = device.context.cast()?;
             let rate = DXGI_RATIONAL {
                 Numerator: fps,
                 Denominator: 1,
@@ -144,8 +283,7 @@ impl Scaler {
         }
     }
 
-    /// Draw the picture into `slice` of `output`.
-    pub fn blit(&mut self, output: &ID3D11Texture2D, slice: u32) -> Result<()> {
+    fn blit(&mut self, output: &ID3D11Texture2D, slice: u32) -> Result<()> {
         let i = match self
             .outputs
             .iter()
@@ -247,5 +385,43 @@ mod tests {
             r((3440, 1440), Zoom::Fill),
             ((440, 0, 2560, 1440), (0, 0, 1920, 1080))
         );
+    }
+
+    /// Red, then blue, with bars left and right.
+    #[test]
+    fn shader_makes_nv12() {
+        const RED: [u8; 4] = [0, 0, 255, 255];
+        const BLUE: [u8; 4] = [255, 0, 0, 255];
+        let device = Device::without_video().unwrap();
+        let pixels = [RED.repeat(8 * 4), BLUE.repeat(8 * 4)].concat();
+        let picture = device.picture((8, 8), &pixels).unwrap();
+        let mut scaler = Scaler::new(&device, &picture, (8, 8), (16, 8), Zoom::Fit, 30).unwrap();
+        let (format, height) = scaler.output_format(8);
+        let frame = device
+            .texture(&D3D11_TEXTURE2D_DESC {
+                Width: 16,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                ..Default::default()
+            })
+            .unwrap();
+        scaler.blit(&device, &frame, 0).unwrap();
+        let frame = device.read(&frame).unwrap();
+        // y, Cb, Cr of BT.709, 16-235
+        let row = |bar: [u8; 2], c: [u8; 2]| [bar.repeat(2), c.repeat(4), bar.repeat(2)].concat();
+        let expected = [
+            row([16; 2], [63; 2]).repeat(4),
+            row([16; 2], [32; 2]).repeat(4),
+            row([128; 2], [102, 240]).repeat(2),
+            row([128; 2], [240, 118]).repeat(2),
+        ];
+        assert_eq!(frame, expected.concat());
     }
 }

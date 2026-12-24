@@ -12,6 +12,7 @@ mod encoder;
 mod frames;
 mod scale;
 mod screen;
+mod shader;
 mod video;
 
 pub use audio::Audio;
