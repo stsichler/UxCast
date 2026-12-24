@@ -258,7 +258,7 @@ fn stream(
                 let (mut frames, mut codec_data) = (0, Vec::new());
                 while !STOP.load(Ordering::Relaxed) {
                     if stream.closed(Duration::ZERO) {
-                        println!("screen sharing was stopped on the desktop");
+                        println!("screen sharing was stopped on the desktop, or the window closed");
                         break;
                     }
                     let Some(f) = stream.next(POLL)? else {

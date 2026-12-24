@@ -7,8 +7,10 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use x11rb::protocol::xproto::{ImageFormat, Window};
+use x11rb::protocol::xproto::{Drawable, ImageFormat, Window};
 use x11rb::rust_connection::RustConnection;
+
+use super::x11part::Rect;
 
 /// How long the X server may take to answer; other programs can lock it, too.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -108,8 +110,9 @@ impl Wire {
         self.send(&r)
     }
 
-    /// Copy the picture to shared memory, with the server locked or not.
-    pub fn copy(&mut self, seg: u32, width: u16, height: u16, lock: bool) -> Result<()> {
+    /// Copy `part` of the screen or a window's picture to shared memory, with
+    /// the server locked or not.
+    pub fn copy(&mut self, from: Drawable, part: Rect, seg: u32, lock: bool) -> Result<()> {
         // All three requests at once: the lock lasts no longer than the copy
         let mut r = [0; 4 + 32 + 4];
         let one = 1u16.to_ne_bytes();
@@ -117,9 +120,11 @@ impl Wire {
         let get = &mut r[4..36];
         get[..2].copy_from_slice(&[self.op.shm, 4]);
         get[2..4].copy_from_slice(&8u16.to_ne_bytes());
-        get[4..8].copy_from_slice(&self.root.to_ne_bytes());
-        get[12..14].copy_from_slice(&width.to_ne_bytes());
-        get[14..16].copy_from_slice(&height.to_ne_bytes());
+        get[4..8].copy_from_slice(&from.to_ne_bytes());
+        get[8..10].copy_from_slice(&part.x.to_ne_bytes());
+        get[10..12].copy_from_slice(&part.y.to_ne_bytes());
+        get[12..14].copy_from_slice(&part.width.to_ne_bytes());
+        get[14..16].copy_from_slice(&part.height.to_ne_bytes());
         get[16..20].copy_from_slice(&u32::MAX.to_ne_bytes()); // all planes
         get[20] = ImageFormat::Z_PIXMAP.into();
         get[24..28].copy_from_slice(&seg.to_ne_bytes());
@@ -130,16 +135,17 @@ impl Wire {
         Ok(())
     }
 
-    pub fn pointer(&mut self) -> Result<Pointer> {
+    /// Position of the pointer in `window`.
+    pub fn pointer(&mut self, window: Window) -> Result<Pointer> {
         let mut r = [0; 8];
         r[0] = 38;
         r[2..4].copy_from_slice(&2u16.to_ne_bytes());
-        r[4..].copy_from_slice(&self.root.to_ne_bytes());
+        r[4..].copy_from_slice(&window.to_ne_bytes());
         self.send(&r)?;
         let reply = self.reply()?;
         Ok(Pointer {
             same_screen: reply[1] != 0,
-            at: (i16_at(reply, 16).into(), i16_at(reply, 18).into()),
+            at: (i16_at(reply, 20).into(), i16_at(reply, 22).into()),
         })
     }
 

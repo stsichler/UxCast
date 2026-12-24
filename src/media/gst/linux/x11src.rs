@@ -15,10 +15,14 @@
 //! It copies at every refresh, even if only each n-th frame is wanted: with
 //! fewer locks the compositor draws now early, now late, and the frames show
 //! uneven steps.
+//!
+//! Instead of the whole screen it can copy a part of it, i.e. a monitor, or
+//! follow a window (see [`Tracker`]).
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -35,10 +39,11 @@ use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::present::{self, ConnectionExt as _};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xfixes::{self, ConnectionExt as _};
-use x11rb::protocol::xproto::{ConnectionExt as _, ImageOrder, Window};
+use x11rb::protocol::xproto::{ConnectionExt as _, Drawable, ImageOrder, Window};
 use x11rb::rust_connection::RustConnection;
 
 use super::x11;
+use super::x11part::{Rect, Tracker};
 use super::x11wire::{Opcodes, Refresh, Wire, poll};
 
 /// Make the element known to GStreamer.
@@ -53,6 +58,11 @@ pub fn unusable() -> Option<String> {
         Ok(_) => Some("the X server does not report refreshes".into()),
         Err(e) => Some(format!("{e:#}")),
     }
+}
+
+/// Why the element cannot capture at all, even out of step, if it cannot.
+pub fn no_capture() -> Option<String> {
+    Screen::open().err().map(|e| format!("{e:#}"))
 }
 
 /// Frames in the queue after this element, in conversion, and the one being
@@ -78,6 +88,29 @@ const MAX_AGE: u64 = 500_000_000;
 
 /// Cursor images up to this many pixels need no new memory.
 const CURSOR_PIXELS: usize = 256 * 256;
+
+/// A window that changes its size gets new buffers after this time without
+/// another change (ns), not at every step while the user drags its edge.
+const SETTLED: u64 = 100_000_000;
+
+/// But at the latest after this time, if it keeps changing (ns).
+const LATEST: u64 = 400_000_000;
+
+/// The captured window was closed.
+static WINDOW_CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window that was captured last has been closed.
+pub fn window_closed() -> bool {
+    WINDOW_CLOSED.load(Ordering::Relaxed)
+}
+
+/// What to capture: `window`, or if that is 0 `area` of the screen, or if
+/// that is empty all of it.
+#[derive(Clone, Copy, Default)]
+struct Target {
+    window: Window,
+    area: Rect,
+}
 
 /// Connection to the X server and what is known about its screen.
 struct Screen {
@@ -309,8 +342,19 @@ impl Beat {
 /// Copies frames from the X server.
 struct Grabber {
     wire: Wire,
-    width: u16,
-    height: u16,
+    /// What is copied: the screen or the picture of a window, and which part.
+    from: Drawable,
+    part: Rect,
+    /// The pointer's position is asked for in this window, and counts from
+    /// this point there.
+    pointer_in: Window,
+    origin: (i32, i32),
+    tracker: Option<Tracker>,
+    /// Clock times of the window's first and last change that were not followed
+    /// yet (ns).
+    changed: Option<(u64, u64)>,
+    /// The frames have another size than before.
+    resized: bool,
     /// The fixed buffers with their memory in the X server.
     frames: Vec<(shm::Seg, gst::Buffer)>,
     beat: Beat,
@@ -333,25 +377,44 @@ struct Grabber {
 }
 
 impl Grabber {
-    fn new(fps: u32, clock: impl Fn() -> u64) -> Result<Self> {
+    fn new(fps: u32, target: Target, clock: impl Fn() -> u64) -> Result<Self> {
         let screen = Screen::open()?;
         let x = &screen.x;
-        let len = usize::from(screen.width) * usize::from(screen.height) * 4;
-        let mut frames = Vec::with_capacity(BUFFERS);
-        for _ in 0..BUFFERS {
-            let (segment, fd) = Segment::new(len).context("no shared memory")?;
-            let seg = x.generate_id()?;
-            x.shm_attach_fd(seg, fd, false)?.check()?;
-            frames.push((seg, gst::Buffer::from_mut_slice(segment)));
-        }
+        let tracker = (target.window != 0)
+            .then(|| Tracker::new(target.window))
+            .transpose()?;
+        let all = Rect {
+            width: screen.width,
+            height: screen.height,
+            ..Default::default()
+        };
+        let area = if target.area == Rect::default() {
+            all
+        } else {
+            target.area
+        };
+        let (from, part, pointer_in, origin) = match &tracker {
+            Some(t) => (t.picture, t.part, t.window, t.origin),
+            None => {
+                let origin = (area.x.into(), area.y.into());
+                (screen.root, area, screen.root, origin)
+            }
+        };
+        let frames = new_frames(part, |fd| match &tracker {
+            Some(t) => t.attach(fd),
+            None => {
+                let seg = x.generate_id()?;
+                x.shm_attach_fd(seg, fd, false)?.check()?;
+                Ok(seg)
+            }
+        })?;
         let eid = x.generate_id()?;
         let Screen {
             x,
             root,
-            width,
-            height,
             present,
             op,
+            ..
         } = screen;
         // No request is on the way: all were checked
         let mut wire = Wire::new(x, op, root);
@@ -364,7 +427,7 @@ impl Grabber {
         let mut copy_time = u64::MAX;
         for (seg, _) in &frames {
             let start = clock();
-            wire.copy(*seg, width, height, false)?;
+            wire.copy(from, part, *seg, false)?;
             copy_time = copy_time.min(clock().saturating_sub(start));
         }
         let fps = u64::from(fps.max(1));
@@ -373,8 +436,13 @@ impl Grabber {
         pixels.reserve_exact(CURSOR_PIXELS);
         Ok(Self {
             wire,
-            width,
-            height,
+            from,
+            part,
+            pointer_in,
+            origin,
+            tracker,
+            changed: None,
+            resized: false,
             frames,
             beat: Beat::new(period, clock()),
             every,
@@ -395,8 +463,8 @@ impl Grabber {
     fn caps(&self, fps: u32) -> gst::Caps {
         gst::Caps::builder("video/x-raw")
             .field("format", "BGRx")
-            .field("width", i32::from(self.width))
-            .field("height", i32::from(self.height))
+            .field("width", i32::from(self.part.width))
+            .field("height", i32::from(self.part.height))
             .field("framerate", gst::Fraction::new(fps as i32, 1))
             .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
             .build()
@@ -406,6 +474,7 @@ impl Grabber {
     /// when `wake` is signalled.
     fn next(&mut self, clock: impl Fn() -> u64, wake: &OwnedFd) -> Result<Option<gst::Buffer>> {
         loop {
+            self.follow(clock())?;
             while let Some(refresh) = self.wire.refresh()? {
                 self.reported(refresh, clock())?;
             }
@@ -431,6 +500,44 @@ impl Grabber {
         }
     }
 
+    /// Keep up with the window: its size, and whether it has another picture.
+    fn follow(&mut self, now: u64) -> Result<()> {
+        let Some(tracker) = &mut self.tracker else {
+            return Ok(());
+        };
+        if tracker.changed()? {
+            let first = self.changed.map_or(now, |(first, _)| first);
+            self.changed = Some((first, now));
+        }
+        if tracker.gone {
+            bail!("the window was closed");
+        }
+        let due = |(first, last)| now >= last + SETTLED || now >= first + LATEST;
+        if !self.changed.is_some_and(due) {
+            return Ok(());
+        }
+        self.changed = None;
+        // Without a picture, e.g. minimized: the last one stays
+        if !tracker.update()? {
+            return Ok(());
+        }
+        (self.from, self.origin) = (tracker.picture, tracker.origin);
+        let before = std::mem::replace(&mut self.part, tracker.part);
+        if (before.width, before.height) != (self.part.width, self.part.height) {
+            let frames = new_frames(self.part, |fd| tracker.attach(fd))?;
+            for (seg, _) in std::mem::replace(&mut self.frames, frames) {
+                tracker.detach(seg)?;
+            }
+            self.resized = true;
+        }
+        Ok(())
+    }
+
+    /// Whether the captured window no longer exists.
+    fn window_closed(&self) -> bool {
+        self.tracker.as_ref().is_some_and(|t| t.gone || !t.exists())
+    }
+
     /// Take note of a refresh that the server reports, if it says when it was
     /// (NVIDIA's driver does not), and ask for the next.
     fn reported(&mut self, refresh: Refresh, now: u64) -> Result<()> {
@@ -450,7 +557,7 @@ impl Grabber {
     /// Copy the screen, with the server locked.
     fn copy(&mut self, seg: shm::Seg, clock: impl Fn() -> u64) -> Result<()> {
         let start = clock();
-        self.wire.copy(seg, self.width, self.height, true)?;
+        self.wire.copy(self.from, self.part, seg, true)?;
         let end = clock();
         // Much longer than it takes: the server has waited for the refresh
         if end.saturating_sub(start) > 2 * self.copy_time + self.beat.period / 16 {
@@ -489,12 +596,13 @@ impl Grabber {
         if self.wire.cursor_changed {
             self.cursor.fetch(&mut self.wire)?;
         }
-        let pointer = self.wire.pointer()?;
+        let pointer = self.wire.pointer(self.pointer_in)?;
         let buffer = &mut self.frames[i].1;
         let frame = buffer.get_mut().expect("unused");
         if pointer.same_screen {
             let mut map = frame.map_writable().context("cannot write to a frame")?;
-            self.cursor.draw(&mut map, self.width.into(), pointer.at);
+            let at = (pointer.at.0 - self.origin.0, pointer.at.1 - self.origin.1);
+            self.cursor.draw(&mut map, self.part.width.into(), at);
         }
         frame.set_pts(gst::ClockTime::from_nseconds(
             self.last.saturating_sub(self.base),
@@ -502,6 +610,21 @@ impl Grabber {
         frame.set_duration(gst::ClockTime::from_nseconds(self.every * self.beat.period));
         Ok(Some(buffer.clone()))
     }
+}
+
+/// Buffers for frames of the size of `part`; `attach` makes their memory known
+/// to the X server.
+fn new_frames(
+    part: Rect,
+    attach: impl Fn(OwnedFd) -> Result<shm::Seg>,
+) -> Result<Vec<(shm::Seg, gst::Buffer)>> {
+    let len = usize::from(part.width) * usize::from(part.height) * 4;
+    (0..BUFFERS)
+        .map(|_| {
+            let (segment, fd) = Segment::new(len).context("no shared memory")?;
+            Ok((attach(fd)?, gst::Buffer::from_mut_slice(segment)))
+        })
+        .collect()
 }
 
 /// Whether nobody after this element holds `buffer` or its memory any more.
@@ -529,6 +652,7 @@ mod imp {
 
     pub struct X11Src {
         fps: Mutex<u32>,
+        target: Mutex<Target>,
         grabber: Mutex<Option<Grabber>>,
         /// Signalled to end waiting (eventfd).
         wake: OwnedFd,
@@ -561,6 +685,7 @@ mod imp {
             assert!(fd >= 0, "no eventfd: {}", io::Error::last_os_error());
             Self {
                 fps: Mutex::new(30),
+                target: Mutex::default(),
                 grabber: Mutex::new(None),
                 // SAFETY: a new descriptor that nobody else owns
                 wake: unsafe { OwnedFd::from_raw_fd(fd) },
@@ -570,21 +695,48 @@ mod imp {
 
     impl ObjectImpl for X11Src {
         fn properties() -> &'static [glib::ParamSpec] {
-            static PROPERTIES: LazyLock<[glib::ParamSpec; 1]> = LazyLock::new(|| {
-                [glib::ParamSpecUInt::builder("fps")
-                    .minimum(1)
-                    .default_value(30)
-                    .build()]
+            static PROPERTIES: LazyLock<[glib::ParamSpec; 6]> = LazyLock::new(|| {
+                let number = |name| glib::ParamSpecUInt::builder(name).build();
+                [
+                    glib::ParamSpecUInt::builder("fps")
+                        .minimum(1)
+                        .default_value(30)
+                        .build(),
+                    number("window"),
+                    number("x"),
+                    number("y"),
+                    number("width"),
+                    number("height"),
+                ]
             });
             &*PROPERTIES
         }
 
-        fn set_property(&self, _id: usize, value: &glib::Value, _spec: &glib::ParamSpec) {
-            *lock(&self.fps) = value.get().expect("checked by GLib");
+        fn set_property(&self, _id: usize, value: &glib::Value, spec: &glib::ParamSpec) {
+            let value: u32 = value.get().expect("checked by GLib");
+            let mut target = lock(&self.target);
+            let area = &mut target.area;
+            match spec.name() {
+                "window" => target.window = value,
+                "x" => area.x = value as i16,
+                "y" => area.y = value as i16,
+                "width" => area.width = value as u16,
+                "height" => area.height = value as u16,
+                _ => *lock(&self.fps) = value,
+            }
         }
 
-        fn property(&self, _id: usize, _spec: &glib::ParamSpec) -> glib::Value {
-            lock(&self.fps).to_value()
+        fn property(&self, _id: usize, spec: &glib::ParamSpec) -> glib::Value {
+            let Target { window, area } = *lock(&self.target);
+            let value = match spec.name() {
+                "window" => window,
+                "x" => area.x as u32,
+                "y" => area.y as u32,
+                "width" => area.width.into(),
+                "height" => area.height.into(),
+                _ => *lock(&self.fps),
+            };
+            value.to_value()
         }
 
         fn constructed(&self) {
@@ -629,7 +781,9 @@ mod imp {
 
     impl BaseSrcImpl for X11Src {
         fn start(&self) -> Result<(), gst::ErrorMessage> {
-            let grabber = Grabber::new(*lock(&self.fps), || self.clock_time()).map_err(|e| {
+            WINDOW_CLOSED.store(false, Ordering::Relaxed);
+            let (fps, target) = (*lock(&self.fps), *lock(&self.target));
+            let grabber = Grabber::new(fps, target, || self.clock_time()).map_err(|e| {
                 gst::error_msg!(gst::ResourceError::OpenRead, ["X11 screen: {e:#}"])
             })?;
             *lock(&self.grabber) = Some(grabber);
@@ -670,17 +824,23 @@ mod imp {
             &self,
             _buffer: Option<&mut gst::BufferRef>,
         ) -> Result<CreateSuccess, gst::FlowError> {
-            let mut grabber = lock(&self.grabber);
-            let grabber = grabber.as_mut().ok_or(gst::FlowError::Flushing)?;
+            let mut guard = lock(&self.grabber);
+            let grabber = guard.as_mut().ok_or(gst::FlowError::Flushing)?;
             grabber.base = self.obj().base_time().map_or(0, gst::ClockTime::nseconds);
             let buffer = match grabber.next(|| self.clock_time(), &self.wake) {
                 Ok(Some(buffer)) => buffer,
                 Ok(None) => return Err(gst::FlowError::Flushing),
                 Err(e) => {
+                    WINDOW_CLOSED.store(grabber.window_closed(), Ordering::Relaxed);
                     gst::element_imp_error!(self, gst::ResourceError::Read, ["{e:#}"]);
                     return Err(gst::FlowError::Error);
                 }
             };
+            if std::mem::take(&mut grabber.resized) {
+                let caps = grabber.caps(*lock(&self.fps));
+                drop(guard);
+                (self.obj().set_caps(&caps)).map_err(|_| gst::FlowError::NotNegotiated)?;
+            }
             Ok(CreateSuccess::NewBuffer(buffer))
         }
     }
@@ -743,7 +903,7 @@ mod tests {
         // SAFETY: plain call; a new descriptor that nobody else owns
         let wake = unsafe { OwnedFd::from_raw_fd(libc::eventfd(0, libc::EFD_CLOEXEC)) };
         let clock = gst::SystemClock::obtain();
-        let mut grabber = Grabber::new(60, || clock.time().nseconds()).unwrap();
+        let mut grabber = Grabber::new(60, Target::default(), || clock.time().nseconds()).unwrap();
         let mut frames = |n| {
             for _ in 0..n {
                 let frame = grabber.next(|| clock.time().nseconds(), &wake).unwrap();
@@ -752,6 +912,52 @@ mod tests {
         };
         frames(10);
         assert_eq!(crate::heap_count::heap_operations(|| frames(30)), 0);
+    }
+
+    /// Needs an X server with Composite; skipped without one.
+    #[test]
+    fn window_copied_without_heap_operations() {
+        use x11rb::protocol::xproto::{CreateWindowAux, WindowClass};
+        gst::init().unwrap();
+        if let Some(why) = unusable() {
+            eprintln!("{why}, skipped");
+            return;
+        }
+        let (x, screen) = x11rb::connect(None).unwrap();
+        let root = x.setup().roots[screen].root;
+        let window = x.generate_id().unwrap();
+        // No window manager gets to see it
+        let look = CreateWindowAux::new()
+            .override_redirect(1)
+            .background_pixel(0x0050_6070);
+        let class = WindowClass::INPUT_OUTPUT;
+        x.create_window(0, window, root, 0, 0, 64, 48, 0, class, 0, &look)
+            .unwrap();
+        x.map_window(window).unwrap().check().unwrap();
+        // SAFETY: plain call; a new descriptor that nobody else owns
+        let wake = unsafe { OwnedFd::from_raw_fd(libc::eventfd(0, libc::EFD_CLOEXEC)) };
+        let clock = gst::SystemClock::obtain();
+        let target = Target {
+            window,
+            ..Default::default()
+        };
+        let mut grabber = match Grabber::new(60, target, || clock.time().nseconds()) {
+            Err(e) if e.to_string().contains("Composite") => {
+                eprintln!("{e}, skipped");
+                return;
+            }
+            grabber => grabber.unwrap(),
+        };
+        let mut next = || {
+            let frame = grabber.next(|| clock.time().nseconds(), &wake);
+            frame.map(|f| f.unwrap().size())
+        };
+        (0..10).for_each(|_| assert_eq!(next().unwrap(), 64 * 48 * 4));
+        let count = crate::heap_count::heap_operations(|| (0..30).for_each(|_| drop(next())));
+        assert_eq!(count, 0);
+        x.destroy_window(window).unwrap().check().unwrap();
+        assert!((0..10).any(|_| next().is_err()), "the window is gone");
+        assert!(grabber.window_closed());
     }
 
     /// Needs an X server; skipped without one.

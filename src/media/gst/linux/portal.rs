@@ -1,7 +1,7 @@
 //! Screen capture on Wayland: the desktop's ScreenCast portal hands out a
 //! PipeWire stream, which `pipewiresrc` reads.
 //!
-//! The portal asks the user which screen to share. Its restore token is kept
+//! The portal asks the user what to share. For screens its restore token is kept
 //! in `$XDG_STATE_HOME/uxcast/screencast-token`, so later runs need no dialog
 //! (if the desktop supports that).
 
@@ -17,7 +17,9 @@ use zbus::blocking::proxy::{Proxy, SignalIterator};
 use zbus::zvariant::{self, DynamicType, ObjectPath, OwnedValue, Structure, Value};
 
 use super::outputs;
+use super::window_crop::WINDOW as CROP;
 use crate::media::gst::pace;
+use crate::media::sources::{Choice, Part};
 
 /// Screen-sized buffers to ask the compositor for. By default it allocates
 /// 16 (over 400 MB on a high-resolution laptop screen).
@@ -32,6 +34,7 @@ const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
 
 /// Values of the ScreenCast interface.
 const MONITOR: u32 = 1;
+const WINDOW: u32 = 2;
 const CURSOR_HIDDEN: u32 = 1;
 const CURSOR_EMBEDDED: u32 = 2;
 const UNTIL_REVOKED: u32 = 2;
@@ -46,15 +49,22 @@ type Closed = (Mutex<bool>, Condvar);
 pub struct ScreenCast {
     fd: OwnedFd,
     node: u32,
+    window: bool,
     closed: Arc<Closed>,
     _connection: Connection,
 }
 
 impl ScreenCast {
-    /// Ask the portal for a screen (shows the desktop's selection dialog
-    /// unless a stored token is still valid).
-    pub fn open() -> Result<Self> {
-        open().context("screen sharing via the desktop portal failed")
+    /// Ask the portal for a screen or window. Shows the desktop's selection
+    /// dialog, except for [`Part::All`] if a stored token is still valid.
+    pub fn open(part: &Part) -> Result<Self> {
+        if let Part::Monitor(Choice::Named(_)) | Part::Window(Choice::Named(_)) = part {
+            bail!(
+                "on Wayland only the desktop can show what there is to choose from: use \
+                 --monitor ask or --window ask"
+            );
+        }
+        open(part).context("screen sharing via the desktop portal failed")
     }
 
     /// Whether the desktop has ended the cast, e.g. because the user stopped
@@ -83,12 +93,17 @@ impl ScreenCast {
         // Which screen it is stays unknown, so all have to fit
         let rates = outputs::refresh_rates().unwrap_or_default();
         let limit = !rates.is_empty() && rates.iter().all(|&hz| pace::fits(hz, fps));
+        let crop = if self.window {
+            format!(" ! videocrop name={CROP}")
+        } else {
+            String::new()
+        };
         let memory = if gpu { "(memory:DMABuf)" } else { "" };
         format!(
             // The compositor's time of each frame (do-timestamp=false), not
             // its arrival: frames that waited are stamped late otherwise
             "pipewiresrc fd={} path={} do-timestamp=false max-buffers={BUFFERS} \
-             ! video/x-raw{memory} ! uxcastpace fps={fps} limit={limit}",
+             ! video/x-raw{memory} ! uxcastpace fps={fps} limit={limit}{crop}",
             self.fd.as_raw_fd(),
             self.node,
         )
@@ -162,13 +177,20 @@ fn proxy(
     Proxy::new_owned(connection.clone(), DESKTOP, path, interface)
 }
 
-fn open() -> Result<ScreenCast> {
+fn open(part: &Part) -> Result<ScreenCast> {
+    let window = matches!(part, Part::Window(_));
     let portal = Portal::connect()?;
     let screencast = &portal.screencast;
     let cursors: u32 = screencast
         .get_property("AvailableCursorModes")
         .context("no ScreenCast portal (is xdg-desktop-portal running?)")?;
 
+    if window {
+        let types: u32 = screencast.get_property("AvailableSourceTypes")?;
+        if types & WINDOW == 0 {
+            bail!("this desktop cannot share single windows");
+        }
+    }
     let options = Options::from([
         ("handle_token", "uxcast_create".into()),
         ("session_handle_token", "uxcast".into()),
@@ -185,12 +207,17 @@ fn open() -> Result<ScreenCast> {
     };
     let mut options = Options::from([
         ("handle_token", "uxcast_select".into()),
-        ("types", MONITOR.into()),
+        ("types", if window { WINDOW } else { MONITOR }.into()),
         ("multiple", false.into()),
         ("cursor_mode", cursor.into()),
-        ("persist_mode", UNTIL_REVOKED.into()),
     ]);
-    let token = std::fs::read_to_string(token_path()).ok();
+    // A window is chosen anew each time; it may show something else by now
+    if !window {
+        options.insert("persist_mode", UNTIL_REVOKED.into());
+    }
+    let token = (*part == Part::All)
+        .then(|| std::fs::read_to_string(token_path()).ok())
+        .flatten();
     if let Some(token) = &token {
         options.insert("restore_token", token.trim().into());
     }
@@ -205,12 +232,13 @@ fn open() -> Result<ScreenCast> {
     if let Some(Value::Str(token)) = started.get("restore_token").map(|t| &**t) {
         save_token(token);
     }
-    let node = first_node(&started).context("no screen selected")?;
+    let node = first_node(&started).context("nothing selected")?;
     let fd: zvariant::OwnedFd =
         screencast.call("OpenPipeWireRemote", &(&session, Options::new()))?;
     Ok(ScreenCast {
         fd: fd.into(),
         node,
+        window,
         closed,
         _connection: portal.connection,
     })

@@ -7,7 +7,9 @@ mod portal;
 mod shared_pool;
 mod speaker;
 mod va_buffers;
+mod window_crop;
 mod x11;
+mod x11part;
 mod x11src;
 mod x11wire;
 
@@ -18,7 +20,7 @@ pub fn register() -> Result<(), gst::glib::BoolError> {
     x11src::register()
 }
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use gstreamer as gst;
 use gstreamer::glib::translate::from_glib_none;
 use gstreamer::prelude::*;
@@ -26,6 +28,7 @@ use gstreamer_video as gst_video;
 
 use super::video::{Encoder, Route, VideoConfig, VideoSource, crop_and_borders, scale};
 use super::{answer_allocation, element_exists};
+use crate::media::sources::{self, Choice, Part};
 use crate::os::is_wayland_session;
 use portal::ScreenCast;
 
@@ -45,39 +48,87 @@ const IMPORT: &str = "import";
 /// Caps feature of frames in graphics memory.
 const VA_MEMORY: &str = "(memory:VAMemory)";
 
+/// Monitors and windows to choose from; `None` on Wayland, where only the
+/// desktop may show them.
+pub fn list_sources() -> Result<Option<(Vec<sources::Monitor>, Vec<sources::Window>)>> {
+    if is_wayland_session() {
+        return Ok(None);
+    }
+    Ok(Some((x11part::monitors()?, x11part::windows()?)))
+}
+
 /// The screen to capture. Must stay open while the pipeline runs.
 pub enum Screen {
     X11,
+    /// A monitor.
+    X11Area(x11part::Rect),
+    X11Window(u32),
     Wayland(ScreenCast),
 }
 
 impl Screen {
-    /// Wayland may ask the user which screen to share.
-    pub fn open(source: VideoSource) -> Result<Self> {
+    /// Wayland may ask the user what to share.
+    pub fn open(source: VideoSource, part: &Part) -> Result<Self> {
         let wayland = match source {
             VideoSource::Wayland => true,
             VideoSource::X11 => false,
             _ => is_wayland_session(),
         };
-        Ok(if wayland {
-            Self::Wayland(ScreenCast::open()?)
-        } else {
-            Self::X11
+        if wayland {
+            return Ok(Self::Wayland(ScreenCast::open(part)?));
+        }
+        Ok(match part {
+            Part::All => Self::X11,
+            Part::Monitor(Choice::Named(name)) => {
+                let all = x11part::monitors()?;
+                let m = sources::monitor(&all, name)?;
+                Self::X11Area(x11part::Rect {
+                    x: m.x,
+                    y: m.y,
+                    width: m.width,
+                    height: m.height,
+                })
+            }
+            Part::Window(Choice::Named(title)) => {
+                if let Some(why) = x11src::no_capture() {
+                    bail!("cannot capture a window: {why}");
+                }
+                let all = x11part::windows()?;
+                let id = &sources::window(&all, title)?.id;
+                Self::X11Window(u32::from_str_radix(id.trim_start_matches("0x"), 16)?)
+            }
+            Part::Monitor(Choice::Ask) | Part::Window(Choice::Ask) => {
+                bail!("only Wayland desktops ask; `uxcast sources` lists what there is")
+            }
         })
     }
 
     /// Pipeline source with frames in system memory.
     pub fn source(&self, fps: u32) -> String {
         match self {
-            Self::X11 => {
+            // Has no refreshes to follow if none fits, but works all the same
+            Self::X11Window(id) => format!("uxcastx11src fps={fps} window={id}"),
+            Self::X11 | Self::X11Area(_) => {
+                let area = match self {
+                    Self::X11Area(area) => *area,
+                    _ => x11part::Rect::default(),
+                };
                 if x11::in_step(fps).is_some() {
                     let Some(why) = x11src::unusable() else {
-                        return format!("uxcastx11src fps={fps}");
+                        let x11part::Rect {
+                            x,
+                            y,
+                            width,
+                            height,
+                        } = area;
+                        return format!(
+                            "uxcastx11src fps={fps} x={x} y={y} width={width} height={height}"
+                        );
                     };
                     static ONCE: std::sync::Once = std::sync::Once::new();
                     ONCE.call_once(|| eprintln!("warning: {why}; the picture can stutter"));
                 }
-                x11_source(x11::frame_rate(fps))
+                x11_source(x11::frame_rate(fps), area)
             }
             Self::Wayland(cast) => cast.source(fps, false),
         }
@@ -90,14 +141,28 @@ impl Screen {
 
     /// Whether the desktop has ended the capture; waits for that up to `wait`.
     pub fn closed(&self, wait: std::time::Duration) -> bool {
-        matches!(self, Self::Wayland(cast) if cast.closed(wait))
+        match self {
+            Self::Wayland(cast) => cast.closed(wait),
+            Self::X11Window(_) => x11src::window_closed(),
+            _ => false,
+        }
     }
 }
 
-fn x11_source(rate: gst::Fraction) -> String {
+fn x11_source(rate: gst::Fraction, area: x11part::Rect) -> String {
     // Written out: as text, 30/1 is 30, which is no frame rate for GStreamer
     let (n, d) = (rate.numer(), rate.denom());
-    format!("ximagesrc use-damage=false show-pointer=true ! video/x-raw,framerate={n}/{d}")
+    let mut part = String::new();
+    if area != x11part::Rect::default() {
+        // The last column and row, not the ones after
+        let (x, y) = (i32::from(area.x), i32::from(area.y));
+        let end = (
+            x + i32::from(area.width) - 1,
+            y + i32::from(area.height) - 1,
+        );
+        part = format!(" startx={x} starty={y} endx={} endy={}", end.0, end.1);
+    }
+    format!("ximagesrc use-damage=false show-pointer=true{part} ! video/x-raw,framerate={n}/{d}")
 }
 
 /// Ways for raw frames through graphics memory, best first, each with what it
@@ -147,6 +212,9 @@ pub fn gpu_routes(
 
 /// Set up the elements of [`gpu_routes`], if the pipeline has them.
 pub fn prepare(pipeline: &gst::Pipeline) -> Result<()> {
+    if let Some(crop) = pipeline.by_name(window_crop::WINDOW) {
+        window_crop::install(&crop)?;
+    }
     if let Some(import) = pipeline.by_name(IMPORT) {
         let pad = import.static_pad("sink").context("no sink pad")?;
         pad.add_probe(gst::PadProbeType::BUFFER, |_, info| {
@@ -198,7 +266,7 @@ mod tests {
     fn x11_source_with_any_rate() {
         crate::media::init().unwrap();
         for (n, d) in [(30, 1), (29975, 1000)] {
-            let source = x11_source(gst::Fraction::new(n, d));
+            let source = x11_source(gst::Fraction::new(n, d), x11part::Rect::default());
             gst::parse::launch(&format!("{source} ! fakesink")).unwrap();
         }
     }

@@ -19,6 +19,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
+#[cfg(target_os = "linux")]
+use media::sources::Part;
 use media::{AudioConfig, AudioSource, CodecChoice, Encoder, VideoConfig, VideoSource, Zoom};
 
 #[derive(Parser)]
@@ -59,6 +61,13 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         dump: Option<PathBuf>,
     },
+    /// List monitors and windows for --monitor and --window
+    #[cfg(target_os = "linux")]
+    Sources {
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
     /// Capture and encode without a receiver; print statistics
     Capture {
         /// Run time
@@ -95,6 +104,15 @@ struct MediaArgs {
     /// Video source
     #[arg(long, value_enum, value_name = "SOURCE", default_value_t = VideoSource::Screen)]
     video: VideoSource,
+    /// Only this monitor (see `sources`); on Wayland `ask`: the desktop asks which one
+    #[cfg(target_os = "linux")]
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["window", "no_video"])]
+    monitor: Option<String>,
+    /// Only this window: its title, part of it, or its id (see `sources`); on Wayland `ask`: the
+    /// desktop asks which one
+    #[cfg(target_os = "linux")]
+    #[arg(long, value_name = "TITLE", conflicts_with = "no_video")]
+    window: Option<String>,
     /// Audio source
     #[arg(long, value_enum, value_name = "SOURCE", default_value_t = AudioSource::Monitor)]
     audio: AudioSource,
@@ -128,6 +146,12 @@ impl MediaArgs {
     fn video(&self) -> Option<VideoConfig> {
         (!self.no_video).then(|| VideoConfig {
             source: self.video,
+            #[cfg(target_os = "linux")]
+            part: match (&self.monitor, &self.window) {
+                (Some(name), _) => Part::Monitor(name.as_str().into()),
+                (_, Some(title)) => Part::Window(title.as_str().into()),
+                _ => Part::All,
+            },
             codec: self.codec,
             encoder: self.encoder,
             width: self.size.0,
@@ -223,6 +247,8 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Scan { json, timeout } => cmd_scan(json, timeout),
+        #[cfg(target_os = "linux")]
+        Command::Sources { json } => cmd_sources(json),
         Command::Capture { time, media, dump } => capture::run(
             time,
             media.video().as_ref(),
@@ -253,6 +279,32 @@ fn run(cli: Cli) -> Result<()> {
             dump: dump.as_deref(),
         }),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn cmd_sources(json: bool) -> Result<()> {
+    let sources = media::list_sources()?;
+    if json {
+        let ask = sources.is_none();
+        let (monitors, windows) = sources.unwrap_or_default();
+        let all = serde_json::json!({ "ask": ask, "monitors": monitors, "windows": windows });
+        println!("{}", serde_json::to_string_pretty(&all)?);
+        return Ok(());
+    }
+    let Some((monitors, windows)) = sources else {
+        println!("On Wayland the desktop shows what there is: use --monitor ask or --window ask");
+        return Ok(());
+    };
+    println!("Monitors:");
+    for m in monitors {
+        let primary = if m.primary { "  (primary)" } else { "" };
+        println!("  {}  {}x{}{primary}", m.name, m.width, m.height);
+    }
+    println!("Windows:");
+    for w in windows {
+        println!("  {}  {}  ({})", w.id, w.title, w.program);
+    }
+    Ok(())
 }
 
 fn cmd_scan(json: bool, timeout: f64) -> Result<()> {

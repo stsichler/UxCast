@@ -252,11 +252,18 @@ impl VideoConfig {
     fn source(&self) -> Result<(String, Option<Screen>)> {
         let (w, h, fps) = (self.width, self.height, self.fps);
         if self.source == VideoSource::Test {
+            #[cfg(target_os = "linux")]
+            if self.part != Default::default() {
+                bail!("the test pattern has no monitors or windows");
+            }
             let src = format!(
                 "videotestsrc is-live=true pattern=ball ! video/x-raw,width={w},height={h},framerate={fps}/1"
             );
             return Ok((src, None));
         }
+        #[cfg(target_os = "linux")]
+        let screen = Screen::open(self.source, &self.part)?;
+        #[cfg(windows)]
         let screen = Screen::open(self.source)?;
         Ok((screen.source(fps), Some(screen)))
     }
@@ -776,6 +783,8 @@ mod tests {
         }
         let _hardware = encoder.is_hardware().then(hardware_encoder);
         let cfg = VideoConfig {
+            #[cfg(target_os = "linux")]
+            part: Default::default(),
             source: VideoSource::Test,
             codec: match codec {
                 Codec::H264 => CodecChoice::H264,

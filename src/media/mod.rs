@@ -27,6 +27,8 @@ mod h265;
 mod native;
 #[cfg(windows)]
 mod screen_clock;
+#[cfg(target_os = "linux")]
+pub mod sources;
 mod video;
 
 #[cfg(gst)]
@@ -44,6 +46,8 @@ compile_error!("only Linux and Windows are supported");
 use {windows as _, windows_core as _};
 
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
+#[cfg(target_os = "linux")]
+pub use backend::list_sources;
 pub use backend::{Encoder, init};
 pub use bitstream::{Codec, parameter_sets, write_annex_b};
 pub use video::{

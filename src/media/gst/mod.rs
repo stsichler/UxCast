@@ -21,6 +21,8 @@ mod recycle;
 mod video;
 
 pub use audio::Audio;
+#[cfg(target_os = "linux")]
+pub use platform::list_sources;
 pub use video::{Attempt, Capture, Encoder, Video, open};
 
 use std::ops::Deref;

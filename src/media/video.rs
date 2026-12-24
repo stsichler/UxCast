@@ -62,6 +62,8 @@ pub enum Zoom {
 #[derive(Clone, Debug)]
 pub struct VideoConfig {
     pub source: VideoSource,
+    #[cfg(target_os = "linux")]
+    pub part: super::sources::Part,
     pub codec: CodecChoice,
     pub encoder: Encoder,
     /// Output size.
@@ -78,6 +80,8 @@ impl Default for VideoConfig {
     fn default() -> Self {
         Self {
             source: VideoSource::Screen,
+            #[cfg(target_os = "linux")]
+            part: Default::default(),
             codec: CodecChoice::Auto,
             encoder: Encoder::Auto,
             width: 1920,
