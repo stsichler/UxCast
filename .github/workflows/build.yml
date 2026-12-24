@@ -74,6 +74,16 @@ jobs:
             echo "::endgroup::"
           done
           [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
+      - name: Flatpak
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq flatpak
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//26.08
+          mkdir licenses && cp LICENSE target/licenses/* licenses/
+          sudo chown -R "$USER" target
+          packaging/linux/flatpak.sh target/release/uxcast data/uxcast.svg licenses target/packages
+          flatpak install --user -y --noninteractive --bundle target/packages/*.flatpak
+          flatpak run --user io.github.stsichler.UxCast capture -t 2 --video test --audio test
       - uses: actions/upload-artifact@v7
         with:
           name: package-linux-${{ matrix.arch }}

@@ -75,6 +75,12 @@ Packages for x64 and ARM64 are on the
 - **openSUSE Leap 16, Tumbleweed:** `sudo zypper install --allow-unsigned-rpm ./uxcast-….rpm`
 - **Arch Linux:** the [recipe](packaging/arch/PKGBUILD) builds a package: `makepkg -si`
 
+- **Any Linux, without installing libraries on the system:** the
+  [Flatpak](https://flatpak.org/setup/):
+  `flatpak install --user ./uxcast-….flatpak`. Then use
+  `flatpak run io.github.stsichler.UxCast` instead of `uxcast`. It keeps its own list
+  of known receivers.
+
 The `.rpm` also installs on AlmaLinux 10, but without RPM Fusion or similar it
 needs a graphics card that encodes.
 
@@ -118,6 +124,8 @@ Needs Rust 1.85 or newer, and:
 ```sh
 cargo build --release    # creates target/release/uxcast
 ```
+
+`packaging/linux/local.sh` builds packages to try (`.deb`, `.rpm`, Flatpak; needs Docker).
 
 If capturing or encoding fails on Windows, try GStreamer instead: install
 [it](https://gstreamer.freedesktop.org/download/) (MSVC, tested with 1.28), put
