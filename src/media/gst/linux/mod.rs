@@ -113,20 +113,25 @@ impl Screen {
                     Self::X11Area(area) => *area,
                     _ => x11part::Rect::default(),
                 };
+                let own = || {
+                    let x11part::Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    } = area;
+                    format!("uxcastx11src fps={fps} x={x} y={y} width={width} height={height}")
+                };
                 if x11::in_step(fps).is_some() {
                     let Some(why) = x11src::unusable() else {
-                        let x11part::Rect {
-                            x,
-                            y,
-                            width,
-                            height,
-                        } = area;
-                        return format!(
-                            "uxcastx11src fps={fps} x={x} y={y} width={width} height={height}"
-                        );
+                        return own();
                     };
                     static ONCE: std::sync::Once = std::sync::Once::new();
                     ONCE.call_once(|| crate::status::warning!("{why}; the picture can stutter"));
+                }
+                // Not in the runtimes of Flatpak; ours also works out of step
+                if !element_exists("ximagesrc") && x11src::no_capture().is_none() {
+                    return own();
                 }
                 x11_source(x11::frame_rate(fps), area)
             }
