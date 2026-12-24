@@ -16,6 +16,6 @@ Comment[uk]=Показ стільниці на приймачі UxPlay
 Comment[zh_CN]=将桌面投射到 UxPlay 接收端
 Exec=uxcast-gui
 Icon=io.github.stsichler.UxCast
-Categories=AudioVideo;Video;GTK;
+Categories=AudioVideo;Video;
 Keywords=screen;cast;mirror;share;airplay;tv;
 StartupNotify=true

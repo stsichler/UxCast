@@ -244,7 +244,7 @@ impl Ui {
                     tr("Mirror the desktop to a UxPlay receiver"),
                     tr("Made entirely with AI"),
                     env!("CARGO_PKG_REPOSITORY"),
-                    "© Stefan Sichler, GPL 3+",
+                    "© Stefan Sichler, GPL 3",
                 ]
                 .join("\n")
                 .into(),

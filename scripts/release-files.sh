@@ -25,7 +25,7 @@ name=uxcast-$tag-source
 mkdir -p "$out"
 cp LICENSE "$std" "$out/"
 cargo about generate --locked --all-features --fail -o "$out/THIRD-PARTY-LICENSES.txt" about.hbs
-(cd gui && cargo about generate --locked --fail -o "../$out/THIRD-PARTY-LICENSES-gui.txt" about.hbs)
+(cd gui && cargo about generate --locked --all-features --fail -o "../$out/THIRD-PARTY-LICENSES-gui.txt" about.hbs)
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

@@ -77,8 +77,9 @@ Packages for x64 and ARM64 are on the
 - **openSUSE Leap 16, Tumbleweed:** `sudo zypper install --allow-unsigned-rpm ./uxcast-….rpm`
 - **Arch Linux:** the [recipe](packaging/arch/PKGBUILD) builds a package: `makepkg -si`
 
-- **With a window (Linux):** also install `uxcast-gui_….deb` or `uxcast-gui-….rpm`. Needs
-  Debian 13, Ubuntu 24.04 or newer.
+- **With a window (Linux):** also install one of these packages:
+  - `uxcast-gui-slint`: for any desktop, needs few other packages.
+  - `uxcast-gui-gtk`: for GNOME. Needs Debian 13, Ubuntu 24.04 or newer.
 - **Any Linux, without installing libraries on the system:** the
   [Flatpak](https://flatpak.org/setup/):
   `flatpak install --user ./uxcast-….flatpak`. It has the window, too. In a terminal, use
@@ -135,9 +136,10 @@ The window, `uxcast-gui`, starts the `uxcast` next to it, else the one in `PATH`
 cargo build --release --manifest-path gui/Cargo.toml --target-dir target
 ```
 
-- Windows: made with [Slint](https://slint.dev/), needs Rust 1.95.
-- Linux: made with GTK 4 and libadwaita 1.5 or newer (`libadwaita-1-dev`), or with Slint
-  (Rust 1.95, `libfontconfig-dev`): add `--no-default-features --features slint`.
+It is made with [Slint](https://slint.dev/) and needs Rust 1.95, on Linux also
+`libfontconfig-dev`. On Linux with an older Rust (1.85 or newer), or to fit GNOME, make it
+with GTK 4 and libadwaita 1.5 or newer (`libadwaita-1-dev`): add
+`--no-default-features --features gtk`.
 
 `packaging/linux/local.sh` builds packages to try (`.deb`, `.rpm`, Flatpak; needs Docker).
 
@@ -225,7 +227,7 @@ something gets in your way, please open an issue.
 
 ## License
 
-[GPL-3.0-or-later](LICENSE)
+[GPL-3.0-or-later](LICENSE). Programs built with Slint, as a whole: GPL-3.0-only, as Slint.
 
 The letters of the logo are based on the font
 [Montserrat](https://github.com/JulietaUla/Montserrat) (SIL Open Font License

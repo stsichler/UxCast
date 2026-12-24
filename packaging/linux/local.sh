@@ -25,7 +25,8 @@ build() { # IMAGE CARGO_HOME SCRIPT
 build rust:1-bookworm /usr/local/cargo build.sh &
 uxcast=$!
 failed=
-build ubuntu:24.04 /root/.cargo build-gui.sh || failed=1
+build ubuntu:24.04 /root/.cargo 'build-gui.sh gtk' || failed=1
+build rust:1-bookworm /usr/local/cargo 'build-gui.sh slint' || failed=1
 wait $uxcast || failed=1 # both must have ended before the folder goes
 [ -z "$failed" ] || exit 1
 cp "$tmp"/target/packages/* "$out/"
@@ -33,7 +34,7 @@ cp "$tmp"/target/packages/* "$out/"
 if command -v flatpak >/dev/null; then
     cp LICENSE "$tmp/files/"
     packaging/linux/flatpak.sh \
-        "$tmp"/target/{release/uxcast,gui/release/uxcast-gui} "$tmp/files" "$out"
+        "$tmp"/target/{release/uxcast,gui/slint/release/uxcast-gui} "$tmp/files" "$out"
 else
     echo "no flatpak here, so no Flatpak"
 fi

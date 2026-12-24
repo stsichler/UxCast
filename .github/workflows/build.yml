@@ -45,7 +45,7 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --locked --all-targets --no-default-features --features slint -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features --features gtk -- -D warnings
       - run: scripts/release-files.sh "${{ github.ref_type == 'tag' && github.ref_name || 'HEAD' }}"
       - uses: actions/upload-artifact@v7
         with:
@@ -71,15 +71,20 @@ jobs:
           path: target/files
       - name: Test and package
         run: docker run --rm -v "$PWD:/src" -w /src rust:1-bookworm packaging/linux/build.sh target/files/*/
-      - name: Test and package the window
-        run: docker run --rm -v "$PWD:/src" -w /src ubuntu:24.04 packaging/linux/build-gui.sh target/files/*/
+      - name: Test and package the window with GTK
+        run: docker run --rm -v "$PWD:/src" -w /src ubuntu:24.04 packaging/linux/build-gui.sh gtk target/files/*/
+      - name: Test and package the window with Slint
+        run: docker run --rm -v "$PWD:/src" -w /src rust:1-bookworm packaging/linux/build-gui.sh slint target/files/*/
       - name: Install and capture
         run: |
+          command -v Xvfb >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq xvfb; }
+          Xvfb :7 -ac -screen 0 1024x768x24 &
           failed=
           for image in debian:12 debian:13 ubuntu:24.04 ubuntu:26.04 fedora:latest almalinux:10 \
               opensuse/leap:16.0 opensuse/tumbleweed; do
             echo "::group::$image"
             docker run --rm -v "$PWD/target/packages:/packages:ro" -v "$PWD/packaging/linux:/test:ro" \
+              -v /tmp/.X11-unix:/tmp/.X11-unix -e DISPLAY=:7 \
               "$image" /test/test-install.sh || failed="$failed $image"
             echo "::endgroup::"
           done
@@ -88,10 +93,10 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq flatpak librsvg2-common # checks the icon
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub org.gnome.Platform//51
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//26.08
           mkdir licenses && cp LICENSE target/files/*/{THIRD-PARTY-LICENSES*.txt,COPYRIGHT-library.html} licenses/
           sudo chown -R "$USER" target
-          packaging/linux/flatpak.sh target/{release/uxcast,gui/release/uxcast-gui} licenses target/packages
+          packaging/linux/flatpak.sh target/{release/uxcast,gui/slint/release/uxcast-gui} licenses target/packages
           flatpak install --user -y --noninteractive --bundle target/packages/*.flatpak
           flatpak run --user --command=uxcast io.github.stsichler.UxCast capture -t 2 --video test --audio test
       - uses: actions/upload-artifact@v7

@@ -9,11 +9,10 @@ repository = "https://github.com/stsichler/UxCast"
 
 [workspace]
 
-# What the window is made with. Linux: GTK, or Slint (needs Rust 1.95) with
-#   --no-default-features --features slint
-# Windows: always Slint.
+# What the window is made with: Slint (needs Rust 1.95), or on Linux GTK, to fit GNOME, with
+#   --no-default-features --features gtk
 [features]
-default = ["gtk"]
+default = ["slint"]
 gtk = ["dep:adw", "dep:gtk"]
 slint = ["dep:slint"]
 
@@ -32,15 +31,23 @@ slint = { version = "1.19", default-features = false, features = ["accessibility
 slint = { version = "1.19", default-features = false, features = ["accessibility", "backend-winit", "compat-1-18", "renderer-software", "std"] }
 windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 
-# Packages, see packaging/linux/build-gui.sh
+# Packages, see packaging/linux/build-gui.sh: one with Slint, one with GTK. Both
+# contain the same program, so only one of them can be installed.
 [package.metadata.deb]
+name = "uxcast-gui-slint"
+provides = "uxcast-gui"
+conflicts = "uxcast-gui"
+replaces = "uxcast-gui"
 maintainer = "Stefan Sichler <stsichler@web.de>"
 section = "video"
 priority = "optional"
 extended-description = """\
 A window to choose what to mirror (desktop, monitor or window) to which
-UxPlay receiver. The program uxcast does the rest."""
-depends = "$auto, uxcast (>= 0.2)"
+UxPlay receiver. The program uxcast does the rest.
+This one is made with Slint, and needs few libraries."""
+# Slint loads these libraries when it starts, so $auto does not find them
+depends = """$auto, uxcast (>= 0.2), libwayland-client0, libx11-6, libx11-xcb1, \
+libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"""
 license-file = ["../LICENSE", "0"]
 assets = [
     ["target/release/uxcast-gui", "usr/bin/", "755"],
@@ -50,8 +57,20 @@ assets = [
     ["../data/uxcast.svg", "usr/share/icons/hicolor/scalable/apps/io.github.stsichler.UxCast.svg", "644"],
 ]
 
+[package.metadata.deb.variants.gtk]
+name = "uxcast-gui-gtk"
+default-features = false
+features = ["gtk"]
+extended-description = """\
+A window to choose what to mirror (desktop, monitor or window) to which
+UxPlay receiver. The program uxcast does the rest.
+This one is made with GTK 4 and libadwaita, and looks like GNOME."""
+depends = "$auto, uxcast (>= 0.2)"
+
 [package.metadata.generate-rpm]
-license = "GPL-3.0-or-later"
+name = "uxcast-gui-slint"
+summary = "Choose what to mirror to which UxPlay receiver (Slint)"
+license = "GPL-3.0-only" # as Slint
 require-sh = false
 assets = [
     { source = "target/release/uxcast-gui", dest = "/usr/bin/uxcast-gui", mode = "755" },
@@ -64,6 +83,32 @@ assets = [
 
 [package.metadata.generate-rpm.requires]
 uxcast = ">= 0.2"
+# Loaded when it starts, so not found automatically
+"libX11-xcb.so.1()(64bit)" = "*"
+"libX11.so.6()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+
+[package.metadata.generate-rpm.provides]
+uxcast-gui = "*"
+
+[package.metadata.generate-rpm.conflicts]
+uxcast-gui-gtk = "*"
+
+# Its tables replace the ones above
+[package.metadata.generate-rpm.variants.gtk]
+name = "uxcast-gui-gtk"
+summary = "Choose what to mirror to which UxPlay receiver (GTK)"
+license = "GPL-3.0-or-later"
+
+[package.metadata.generate-rpm.variants.gtk.requires]
+uxcast = ">= 0.2"
+
+[package.metadata.generate-rpm.variants.gtk.conflicts]
+uxcast-gui-slint = "*"
 
 [profile.release]
 strip = true
