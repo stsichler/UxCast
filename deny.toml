@@ -16,7 +16,10 @@ allow = [
     "MIT",
     "Unicode-3.0",
 ]
-exceptions = [{ crate = "uxcast", allow = ["GPL-3.0-or-later"] }]
+exceptions = [
+    { crate = "uxcast", allow = ["GPL-3.0-or-later"] },
+    { crate = "uxcast-gui", allow = ["GPL-3.0-or-later"] },
+]
 
 [bans]
 multiple-versions = "allow"

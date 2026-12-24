@@ -120,6 +120,10 @@ Needs Rust 1.85 or newer, and:
 cargo build --release    # creates target/release/uxcast
 ```
 
+The window for Linux, `uxcast-gui`, also needs GTK 4 and libadwaita 1.5 or newer
+(`libadwaita-1-dev`): `cargo build --release -p uxcast-gui`. It starts the `uxcast` next
+to it, else the one in `PATH`.
+
 If capturing or encoding fails on Windows, try GStreamer instead: install
 [it](https://gstreamer.freedesktop.org/download/) (MSVC, tested with 1.28), put
 its `bin` folder in `PATH` and its `lib\pkgconfig` in `PKG_CONFIG_PATH`, and

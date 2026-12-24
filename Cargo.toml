@@ -10,6 +10,11 @@ readme = "README.md"
 keywords = ["airplay", "screencast", "mirroring", "uxplay", "wayland"]
 categories = ["command-line-utilities", "multimedia::video"]
 
+# The window for Linux is not built by default: cargo build -p uxcast-gui
+[workspace]
+members = ["gui/linux"]
+default-members = ["."]
+
 # Debian package, see packaging/linux/build.sh
 [package.metadata.deb]
 maintainer = "Stefan Sichler <stsichler@web.de>"

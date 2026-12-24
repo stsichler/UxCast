@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=UxCast
+Comment=Mirror the desktop to a UxPlay receiver
+Comment[de]=Den Bildschirm auf einen UxPlay-Empfänger übertragen
+Exec=uxcast-gui
+Icon=io.github.stsichler.UxCast
+Categories=AudioVideo;Video;Network;GTK;
+Keywords=screen;cast;mirror;share;airplay;tv;
+StartupNotify=true
