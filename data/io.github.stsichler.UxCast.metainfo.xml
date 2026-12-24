@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.stsichler.UxCast</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>UxCast</name>
+  <summary>Mirror the desktop to a UxPlay receiver</summary>
+  <developer id="io.github.stsichler">
+    <name>Stefan Sichler</name>
+  </developer>
+  <description>
+    <p>Sends picture and sound of the desktop, a monitor or a window to a Linux machine that runs UxPlay, e.g. a Raspberry Pi on a TV. Does not work with Apple TV.</p>
+    <p>Made entirely with AI.</p>
+  </description>
+  <launchable type="desktop-id">io.github.stsichler.UxCast.desktop</launchable>
+  <url type="homepage">https://github.com/stsichler/UxCast</url>
+  <url type="bugtracker">https://github.com/stsichler/UxCast/issues</url>
+  <content_rating type="oars-1.1"/>
+</component>

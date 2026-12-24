@@ -1,6 +1,6 @@
 [package]
 name = "uxcast-gui"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Choose what to mirror to which UxPlay receiver"
@@ -13,3 +13,36 @@ adw = { package = "libadwaita", version = "0.8", features = ["v1_5"] }
 gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Packages, see packaging/linux/build-gui.sh
+[package.metadata.deb]
+maintainer = "Stefan Sichler <stsichler@web.de>"
+section = "video"
+priority = "optional"
+extended-description = """\
+A window to choose what to mirror (desktop, monitor or window) to which
+UxPlay receiver. The program uxcast does the rest."""
+depends = "$auto, uxcast (>= 0.2)"
+license-file = ["../../LICENSE", "0"]
+assets = [
+    ["target/release/uxcast-gui", "usr/bin/", "755"],
+    ["../../target/gui/licenses/*", "usr/share/doc/uxcast-gui/", "644"],
+    ["../../data/io.github.stsichler.UxCast.desktop", "usr/share/applications/", "644"],
+    ["../../data/io.github.stsichler.UxCast.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../data/uxcast.svg", "usr/share/icons/hicolor/scalable/apps/io.github.stsichler.UxCast.svg", "644"],
+]
+
+[package.metadata.generate-rpm]
+license = "GPL-3.0-or-later"
+require-sh = false
+assets = [
+    { source = "target/release/uxcast-gui", dest = "/usr/bin/uxcast-gui", mode = "755" },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/uxcast-gui/LICENSE", mode = "644" },
+    { source = "../../target/gui/licenses/*", dest = "/usr/share/licenses/uxcast-gui/", mode = "644" },
+    { source = "../../data/io.github.stsichler.UxCast.desktop", dest = "/usr/share/applications/io.github.stsichler.UxCast.desktop", mode = "644" },
+    { source = "../../data/io.github.stsichler.UxCast.metainfo.xml", dest = "/usr/share/metainfo/io.github.stsichler.UxCast.metainfo.xml", mode = "644" },
+    { source = "../../data/uxcast.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.stsichler.UxCast.svg", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+uxcast = ">= 0.2"

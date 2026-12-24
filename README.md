@@ -71,10 +71,19 @@ Packages for x64 and ARM64 are on the
 [releases page](https://github.com/stsichler/UxCast/releases):
 
 - **Windows 11:** `uxcast-…-setup.exe`. Then open a new terminal.
+  It is not signed yet, so Windows may warn: *More info*, *Run anyway*.
 - **Debian 12, Ubuntu 24.04 or newer:** `sudo apt install ./uxcast_….deb`
 - **Fedora:** `sudo dnf install ./uxcast-….rpm`
 - **openSUSE Leap 16, Tumbleweed:** `sudo zypper install --allow-unsigned-rpm ./uxcast-….rpm`
 - **Arch Linux:** the [recipe](packaging/arch/PKGBUILD) builds a package: `makepkg -si`
+
+- **With a window (Linux):** also install `uxcast-gui_….deb` or `uxcast-gui-….rpm`. Needs
+  Debian 13, Ubuntu 24.04 or newer.
+- **Any Linux, without installing libraries on the system:** the
+  [Flatpak](https://flatpak.org/setup/):
+  `flatpak install --user ./uxcast-….flatpak`. It has the window, too. In a terminal, use
+  `flatpak run --command=uxcast io.github.stsichler.UxCast` instead of `uxcast`. It keeps its
+  own list of known receivers.
 
 The `.rpm` also installs on AlmaLinux 10, but without RPM Fusion or similar it
 needs a graphics card that encodes.
@@ -123,6 +132,8 @@ cargo build --release    # creates target/release/uxcast
 The window for Linux, `uxcast-gui`, also needs GTK 4 and libadwaita 1.5 or newer
 (`libadwaita-1-dev`): `cargo build --release -p uxcast-gui`. It starts the `uxcast` next
 to it, else the one in `PATH`.
+
+`packaging/linux/local.sh` builds packages to try (`.deb`, `.rpm`, Flatpak; needs Docker).
 
 If capturing or encoding fails on Windows, try GStreamer instead: install
 [it](https://gstreamer.freedesktop.org/download/) (MSVC, tested with 1.28), put
