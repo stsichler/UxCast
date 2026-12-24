@@ -161,6 +161,17 @@ name.
 
 ## Limitations
 
+- No Apple TV or other Apple receivers: they require FairPlay, which UxCast does
+  not support.
+- No DRM-protected content: such films, e.g. from streaming services, usually
+  stay black. UxCast does not circumvent that.
+- Sound only as ALAC (lossless), 44.1 kHz, 16 bit, stereo: no AAC, no surround.
+- Picture without HDR, 8 bit per colour.
+- Whole screens only, no single windows. On X11 several monitors are sent as one
+  wide picture.
+- One receiver per cast.
+- The TV lags behind by 100 ms or more: fine for films, not for fast games.
+- The sound keeps playing on the computer, too.
 - No password (UxPlay `-pw`); use `-pin`.
 
 ## Development
