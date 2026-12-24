@@ -15,7 +15,8 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends build-essential ca-certificates pkg-config \
     dpkg-dev rpm rustup libadwaita-1-dev appstream desktop-file-utils >/dev/null
-rustup default stable --profile minimal 2>/dev/null
+rustup set profile minimal
+rustup default stable
 
 cargo install --quiet --locked cargo-deb --version 3.8.0
 cargo install --quiet --locked cargo-generate-rpm --version 0.21.1

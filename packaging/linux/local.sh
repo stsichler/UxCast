@@ -24,8 +24,10 @@ build() { # IMAGE CARGO_HOME SCRIPT
 }
 build rust:1-bookworm /usr/local/cargo build.sh &
 uxcast=$!
-build ubuntu:24.04 /root/.cargo build-gui.sh
-wait $uxcast
+failed=
+build ubuntu:24.04 /root/.cargo build-gui.sh || failed=1
+wait $uxcast || failed=1 # both must have ended before the folder goes
+[ -z "$failed" ] || exit 1
 cp "$tmp"/target/packages/* "$out/"
 
 if command -v flatpak >/dev/null; then
