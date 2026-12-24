@@ -17,6 +17,9 @@ use crate::os;
 
 /// Connecting and waiting for a reply; UxPlay answers within milliseconds.
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// Setting up a stream: UxPlay replies when its output has started. The first
+/// time that can take more than 5 s on a Raspberry Pi.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Waiting for the TEARDOWN reply after an error.
 const ABORT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Stream types in SETUP.
@@ -177,9 +180,11 @@ impl Session {
             "streams".into(),
             Value::Array(vec![Value::Dictionary(stream)]),
         );
+        self.rtsp.set_timeout(SETUP_TIMEOUT)?;
         let r = self
             .rtsp
             .request("SETUP", &self.url, Some(BINARY_PLIST), &plist::write(d))?;
+        self.rtsp.set_timeout(TIMEOUT)?;
         let reply = from_plist(&r.body).context("SETUP")?;
         let streams = reply
             .get("streams")
