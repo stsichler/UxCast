@@ -741,6 +741,7 @@ mod tests {
             eprintln!("{encoder:?} {codec:?} not available, skipped");
             return None;
         }
+        Device::for_test()?;
         let codec = match codec {
             Codec::H264 => CodecChoice::H264,
             Codec::H265 => CodecChoice::H265,

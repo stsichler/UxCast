@@ -338,7 +338,9 @@ mod tests {
     /// Draws on red, at the left edge with one pixel outside.
     #[test]
     fn draws_pointers() {
-        let device = Device::first().unwrap();
+        let Some(device) = Device::for_test() else {
+            return;
+        };
         let mut cursor = Cursor::new(&device).unwrap();
         let (shape, raw) = monochrome();
         cursor.raw = raw;

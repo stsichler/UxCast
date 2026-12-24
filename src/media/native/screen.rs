@@ -58,6 +58,23 @@ impl Device {
         Self::new(&adapters.first().context("no graphics adapter")?.0)
     }
 
+    /// None on machines without graphics card, e.g. those of GitHub: the
+    /// driver of Windows for them has no video support.
+    #[cfg(test)]
+    pub fn for_test() -> Option<Self> {
+        let unsupported = |e: &anyhow::Error| {
+            e.downcast_ref::<windows::core::Error>()
+                .is_some_and(|e| e.code() == DXGI_ERROR_UNSUPPORTED)
+        };
+        match Self::first() {
+            Err(e) if unsupported(&e) => {
+                eprintln!("no graphics card with video support, skipped");
+                None
+            }
+            device => Some(device.unwrap()),
+        }
+    }
+
     /// To read `texture` in shaders.
     pub fn shader_view(
         &self,
