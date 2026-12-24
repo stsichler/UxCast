@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UxCast – mirror your desktop to UxPlay</title>
+<meta name="description" content="Mirror your Linux or Windows desktop, picture and sound, to a Raspberry Pi or another Linux machine that runs UxPlay.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="uxcast.svg" type="image/svg+xml">
+<!-- Nothing is loaded from other servers: no fonts, scripts, counters -->
+<style>
+:root {
+  --back: #fff; --box: #f5f6f8; --text: #1b2942; --soft: #55607a; --line: #dde1e8;
+  --link: #b83a00; --button: #c43e00; --button-text: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #141a26; --box: #1d2534; --text: #f0f3f8; --soft: #a9b3c6; --line: #323c50;
+    --link: #ff9d4d; --button: #ff8a1f; --button-text: #1b1206;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--back); color: var(--text); font: 17px/1.55 system-ui, sans-serif; }
+main, footer { max-width: 60rem; margin: 0 auto; padding: 0 1.25rem; }
+a { color: var(--link); }
+h1 { margin: 0 0 1rem; font-size: 2.1rem; line-height: 1.2; text-wrap: balance; }
+h2 { margin: 3.5rem 0 1rem; font-size: 1.45rem; }
+img { max-width: 100%; height: auto; }
+code { font: .9em ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.logo { display: block; width: 210px; margin: 2rem 0 2.5rem; }
+.top { display: grid; grid-template-columns: 1fr 340px; gap: 3rem; align-items: center; }
+.top p { margin: 0 0 1.25rem; }
+.shot { border: 1px solid var(--line); border-radius: 8px; }
+.buttons { display: flex; flex-wrap: wrap; gap: .75rem; }
+.button { padding: .6rem 1.2rem; border: 1px solid var(--line); border-radius: 8px; color: var(--text);
+  font-weight: 600; text-decoration: none; }
+.button.main { background: var(--button); border-color: var(--button); color: var(--button-text); }
+.button:hover { text-decoration: underline; }
+.note { padding: .9rem 1.2rem; background: var(--box); border-radius: 8px; }
+.wide { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .6rem 1rem .6rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+td:nth-child(2) code { white-space: nowrap; }
+li { margin: .35rem 0; }
+footer { margin-top: 4rem; padding-bottom: 2.5rem; color: var(--soft); font-size: .9rem; }
+@media (max-width: 760px) {
+  .top { grid-template-columns: 1fr; gap: 2rem; }
+  .shot { max-width: 340px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="uxcast-logo-dark.svg">
+    <img class="logo" src="uxcast-logo.svg" alt="UxCast" width="494" height="128">
+  </picture>
+
+  <div class="top">
+    <div>
+      <h1>Your desktop on the TV, picture and sound</h1>
+      <p>UxCast mirrors a Linux or Windows desktop to a Linux machine, e.g. a Raspberry Pi
+        on a TV. The receiver is <a href="https://github.com/FDH2/UxPlay">UxPlay</a>,
+        the open-source AirPlay server.</p>
+      <div class="buttons">
+        <a class="button main" href="https://github.com/stsichler/UxCast/releases">Download</a>
+        <a class="button" href="https://github.com/stsichler/UxCast">Source on GitHub</a>
+      </div>
+    </div>
+    <img class="shot" src="window.png" width="450" height="554"
+      alt="The UxCast desktop app: choose what to share, and the receiver">
+  </div>
+
+  <h2>Features</h2>
+  <ul>
+    <li>Shares the whole desktop, a monitor or a single window.</li>
+    <li>Works with Windows 11, and on Linux with X11 and Wayland.</li>
+    <li>Sends H.264 or H.265, encoded by the graphics card if possible.</li>
+    <li>Compresses the sound without loss.</li>
+    <li>Encrypts, and streams only to receivers you trust.</li>
+    <li>Comes as a desktop app and a command-line tool.</li>
+  </ul>
+
+  <h2>Requirements</h2>
+  <p class="note"><strong>Apple TV and other Apple receivers do not work.</strong> UxPlay needs
+    a change that it does not contain yet:
+    <a href="https://github.com/stsichler/UxCast#receiver">how to set up the receiver</a>.</p>
+  <p>Films with copy protection, e.g. from streaming services, usually stay black.</p>
+
+  <h2>Install</h2>
+  <p>All files are on the <a href="https://github.com/stsichler/UxCast/releases">releases
+    page</a>, for x64 and ARM64.</p>
+  <div class="wide">
+  <table>
+    <tr><th>System</th><th>File</th><th>Contains</th></tr>
+    <tr><td>Windows 11</td><td><code>…-setup.exe</code></td><td>Desktop app and command-line tool</td></tr>
+    <tr><td>Any Linux</td><td><code>.flatpak</code></td><td>Desktop app and command-line tool</td></tr>
+    <tr><td>Debian, Ubuntu, Fedora, openSUSE</td><td><code>.deb</code>, <code>.rpm</code></td>
+      <td>Command-line tool: <code>uxcast</code><br>
+        Desktop app, in addition: <code>uxcast-gui-slint</code>, or <code>uxcast-gui-gtk</code> for GNOME</td></tr>
+  </table>
+  </div>
+  <p>Commands and supported versions are in the
+    <a href="https://github.com/stsichler/UxCast#install">README</a>.</p>
+
+  <h2>Help and donate</h2>
+  <p>Something does not work? <a href="https://github.com/stsichler/UxCast/issues">Open an issue</a>.
+    If you like UxCast, you can donate:</p>
+  <p class="buttons"><a class="button" rel="noreferrer"
+    href="https://www.paypal.com/donate/?hosted_button_id=9HJ3VR6HER26L">Donate with PayPal</a></p>
+</main>
+
+<footer>
+  <p>Made entirely with AI: written by Claude (Anthropic), directed by Stefan Sichler.
+    Free software, <a href="https://github.com/stsichler/UxCast#license">GPL-3.0-or-later</a>.</p>
+  <p>Not affiliated with or endorsed by Apple. AirPlay and Apple TV are trademarks of Apple Inc.</p>
+</footer>
+</body>
+</html>

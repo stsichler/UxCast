@@ -69,20 +69,22 @@ second, and leave `-h265` off.
 Packages for x64 and ARM64 are on the
 [releases page](https://github.com/stsichler/UxCast/releases):
 
-- **Windows 11:** `uxcast-…-setup.exe`. Then start UxCast in the Start menu, or use
-  `uxcast` in a new terminal.
+- **Windows 11:** `uxcast-…-setup.exe`, with desktop app and command-line tool. Then start UxCast in
+  the Start menu, or use `uxcast` in a new terminal.
   It is not signed yet, so Windows may warn: *More info*, *Run anyway*.
 - **Debian 12, Ubuntu 24.04 or newer:** `sudo apt install ./uxcast_….deb`
 - **Fedora:** `sudo dnf install ./uxcast-….rpm`
 - **openSUSE Leap 16, Tumbleweed:** `sudo zypper install --allow-unsigned-rpm ./uxcast-….rpm`
-- **Arch Linux:** the [recipe](packaging/arch/PKGBUILD) builds a package: `makepkg -si`
+- **Arch Linux:** the [recipe](packaging/arch/PKGBUILD) builds a package, without the desktop
+  app: `makepkg -si`
 
-- **With a window (Linux):** also install one of these packages:
+- **Desktop app (`.deb`, `.rpm`):** the package `uxcast` is only the command-line tool. Also
+  install one of these, not both:
   - `uxcast-gui-slint`: for any desktop, needs few other packages.
   - `uxcast-gui-gtk`: for GNOME. Needs Debian 13, Ubuntu 24.04 or newer.
 - **Any Linux, without installing libraries on the system:** the
   [Flatpak](https://flatpak.org/setup/):
-  `flatpak install --user ./uxcast-….flatpak`. It has the window, too. In a terminal, use
+  `flatpak install --user ./uxcast-….flatpak`. It has the desktop app, too. In a terminal, use
   `flatpak run --command=uxcast io.github.stsichler.UxCast` instead of `uxcast`. It keeps its
   own list of known receivers.
 
@@ -130,7 +132,7 @@ Needs Rust 1.85 or newer, and:
 cargo build --release    # creates target/release/uxcast
 ```
 
-The window, `uxcast-gui`, starts the `uxcast` next to it, else the one in `PATH`:
+The desktop app, `uxcast-gui`, starts the `uxcast` next to it, else the one in `PATH`:
 
 ```sh
 cargo build --release --manifest-path gui/Cargo.toml --target-dir target
@@ -221,9 +223,14 @@ git tag v1.2.3 && git push origin v1.2.3   # GitHub builds all packages and draf
 
 Issues and pull requests are welcome.
 
-**Packagers:** Distribution packages are a goal of this project. `Cargo.lock`
-is included (build with `--locked`), the icon is `data/uxcast.svg`. If
-something gets in your way, please open an issue.
+**Packagers:** This project does not submit UxCast to distributions, as some do not
+accept code made with AI. If you package it: build with `--locked`, the icon is
+`data/uxcast.svg`.
+
+## Donate
+
+If you like UxCast, you can
+[donate with PayPal](https://www.paypal.com/donate/?hosted_button_id=9HJ3VR6HER26L).
 
 ## License
 
