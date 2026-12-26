@@ -18,6 +18,8 @@ mod window;
 #[path = "slint/mod.rs"]
 mod window;
 
+/// Name of the .desktop file.
+#[cfg(not(windows))]
 const APP_ID: &str = "io.github.stsichler.UxCast";
 
 fn main() -> std::process::ExitCode {

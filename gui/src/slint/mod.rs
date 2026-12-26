@@ -40,9 +40,7 @@ struct Ui {
 }
 
 pub fn run() -> ExitCode {
-    let result = MainWindow::new().and_then(|window| {
-        // On Linux: the name of the .desktop file, for the icon. Fails without a window.
-        slint::set_xdg_app_id(crate::APP_ID)?;
+    let result = new_window().and_then(|window| {
         let ui = Rc::new(Ui {
             window,
             choices: RefCell::default(),
@@ -63,6 +61,22 @@ pub fn run() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The window; on Linux named after the .desktop file, for the icon.
+///
+/// Not with `slint::set_xdg_app_id`: That leaves the instance in `WM_CLASS` empty, and Cinnamon
+/// then takes the window for any program with an empty `StartupWMClass=`, such as Remmina.
+fn new_window() -> Result<MainWindow, slint::PlatformError> {
+    #[cfg(not(windows))]
+    slint::BackendSelector::new()
+        .with_winit_window_attributes_hook(|attributes| {
+            use slint::winit_030::winit::platform::x11::WindowAttributesExtX11;
+            // Wayland uses the same name
+            attributes.with_name(crate::APP_ID, crate::APP_ID)
+        })
+        .select()?;
+    MainWindow::new()
 }
 
 /// Run `task` in the thread of the window.
