@@ -1,4 +1,4 @@
-//! The window made with GTK 4 and libadwaita.
+//! The GUI made with GTK 4 and libadwaita.
 
 use std::process::ExitCode;
 

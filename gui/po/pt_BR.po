@@ -131,3 +131,30 @@ msgstr "Transmitir a área de trabalho para um receptor UxPlay"
 
 msgid "Made entirely with AI"
 msgstr "Feito inteiramente com IA"
+
+msgid "Settings"
+msgstr "Configurações"
+
+msgid "Frames per second"
+msgstr "Quadros por segundo"
+
+msgid "Scaling"
+msgstr "Escala"
+
+msgid "Fit (black bars)"
+msgstr "Ajustar (faixas pretas)"
+
+msgid "Fill (cuts off edges)"
+msgstr "Preencher (corta as bordas)"
+
+msgid "Stretch (distorts)"
+msgstr "Esticar (distorce)"
+
+msgid "Video encoder"
+msgstr "Codificador de vídeo"
+
+msgid "Automatic"
+msgstr "Automático"
+
+msgid "Cannot save the settings"
+msgstr "Não é possível salvar as configurações"

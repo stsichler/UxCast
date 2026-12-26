@@ -1,11 +1,11 @@
-//! What happens while sharing, whatever the window is made with.
+//! What happens while sharing, whatever the GUI is made with.
 
 use std::cell::{Cell, RefCell};
 
 use crate::cli::{self, Cast, Event, Reason, Stopper};
 use crate::i18n::{tr, tr_with};
 
-/// The window, as far as sharing needs it. All texts are plain, no markup.
+/// The GUI, as far as sharing needs it. All texts are plain, no markup.
 pub trait View {
     /// Show the page for sharing, with this title and button.
     fn show_sharing(&self, title: &str, stop: &str);
@@ -110,8 +110,11 @@ async fn follow(view: &impl View, running: &Running, cast: &mut Cast, name: &str
             }
             Event::WrongPin => wrong_pin = true,
             Event::KeyChanged { key } => end = End::KeyChanged(key),
-            Event::Video { codec, encoder } => {
-                notes.insert(0, format!("{codec} ({encoder})"));
+            Event::Video {
+                codec,
+                encoder_label,
+            } => {
+                notes.insert(0, format!("{codec} ({encoder_label})"));
                 view.show_notes(&notes.join("\n\n"));
             }
             Event::Streaming => view.show_sharing(

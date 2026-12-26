@@ -131,3 +131,30 @@ msgstr "Показ стільниці на приймачі UxPlay"
 
 msgid "Made entirely with AI"
 msgstr "Повністю створено за допомогою ШІ"
+
+msgid "Settings"
+msgstr "Налаштування"
+
+msgid "Frames per second"
+msgstr "Кадрів на секунду"
+
+msgid "Scaling"
+msgstr "Масштабування"
+
+msgid "Fit (black bars)"
+msgstr "Вписати (чорні смуги)"
+
+msgid "Fill (cuts off edges)"
+msgstr "Заповнити (обрізає краї)"
+
+msgid "Stretch (distorts)"
+msgstr "Розтягнути (спотворює)"
+
+msgid "Video encoder"
+msgstr "Відеокодер"
+
+msgid "Automatic"
+msgstr "Автоматично"
+
+msgid "Cannot save the settings"
+msgstr "Не вдається зберегти налаштування"

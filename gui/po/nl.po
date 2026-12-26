@@ -131,3 +131,30 @@ msgstr "Het bureaublad weergeven op een UxPlay-ontvanger"
 
 msgid "Made entirely with AI"
 msgstr "Volledig met AI gemaakt"
+
+msgid "Settings"
+msgstr "Instellingen"
+
+msgid "Frames per second"
+msgstr "Beelden per seconde"
+
+msgid "Scaling"
+msgstr "Schalen"
+
+msgid "Fit (black bars)"
+msgstr "Passend (zwarte balken)"
+
+msgid "Fill (cuts off edges)"
+msgstr "Vullen (snijdt randen af)"
+
+msgid "Stretch (distorts)"
+msgstr "Uitrekken (vervormt)"
+
+msgid "Video encoder"
+msgstr "Video-encoder"
+
+msgid "Automatic"
+msgstr "Automatisch"
+
+msgid "Cannot save the settings"
+msgstr "Kan de instellingen niet opslaan"

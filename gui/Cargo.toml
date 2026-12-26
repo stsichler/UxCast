@@ -3,13 +3,13 @@ name = "uxcast-gui"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Choose what to mirror to which UxPlay receiver"
+description = "GUI for UxCast: choose what to mirror to which UxPlay receiver"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/stsichler/UxCast"
 
 [workspace]
 
-# What the window is made with: Slint (needs Rust 1.95), or on Linux GTK, to fit GNOME, with
+# What the GUI is made with: Slint (needs Rust 1.95), or on Linux GTK, to fit GNOME, with
 #   --no-default-features --features gtk
 [features]
 default = ["slint"]
@@ -43,7 +43,7 @@ maintainer = "Stefan Sichler <stsichler@web.de>"
 section = "video"
 priority = "optional"
 extended-description = """\
-A window to choose what to mirror (desktop, monitor or window) to which
+The GUI of UxCast, to choose what to mirror (desktop, monitor or window) to which
 UxPlay receiver. The program uxcast does the rest.
 This one is made with Slint, and needs few libraries."""
 # Slint loads these libraries when it starts, so $auto does not find them
@@ -63,7 +63,7 @@ name = "uxcast-gui-gtk"
 default-features = false
 features = ["gtk"]
 extended-description = """\
-A window to choose what to mirror (desktop, monitor or window) to which
+The GUI of UxCast, to choose what to mirror (desktop, monitor or window) to which
 UxPlay receiver. The program uxcast does the rest.
 This one is made with GTK 4 and libadwaita, and looks like GNOME."""
 depends = "$auto, uxcast (>= 0.2)"

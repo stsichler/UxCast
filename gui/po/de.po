@@ -131,3 +131,30 @@ msgstr "Den Bildschirm auf einen UxPlay-Empfänger übertragen"
 
 msgid "Made entirely with AI"
 msgstr "Vollständig mit KI erstellt"
+
+msgid "Settings"
+msgstr "Einstellungen"
+
+msgid "Frames per second"
+msgstr "Bilder pro Sekunde"
+
+msgid "Scaling"
+msgstr "Skalierung"
+
+msgid "Fit (black bars)"
+msgstr "Einpassen (schwarze Balken)"
+
+msgid "Fill (cuts off edges)"
+msgstr "Ausfüllen (schneidet Ränder ab)"
+
+msgid "Stretch (distorts)"
+msgstr "Strecken (verzerrt)"
+
+msgid "Video encoder"
+msgstr "Video-Encoder"
+
+msgid "Automatic"
+msgstr "Automatisch"
+
+msgid "Cannot save the settings"
+msgstr "Einstellungen können nicht gespeichert werden"

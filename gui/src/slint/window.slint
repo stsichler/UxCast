@@ -1,4 +1,4 @@
-// The window: one page to choose, one while sharing, and a dialog above them.
+// The GUI: one page to choose, one while sharing, and a dialog above them.
 
 import { Button, ComboBox, LineEdit, Palette, RadioGroup, ScrollView, Spinner, Switch } from "std-widgets.slint";
 
@@ -12,6 +12,8 @@ export global Texts {
     in property <string> cancel;
     in property <string> close;
     in property <string> about;
+    in property <string> settings;
+    in property <string> menu;
 }
 
 export struct Entry {
@@ -31,6 +33,12 @@ export struct DialogContent {
     /// Button to agree; without it there is only one to close.
     yes: string,
     careful: bool,
+}
+
+export struct SettingRow {
+    title: string,
+    choices: [string],
+    chosen: int,
 }
 
 component Heading inherits Text {
@@ -153,6 +161,69 @@ component Dialog inherits Rectangle {
     }
 }
 
+component SettingsDialog inherits Rectangle {
+    in property <[SettingRow]> rows;
+    callback set(int, int);
+    callback closed();
+
+    background: #00000080;
+
+    // Nothing behind it reacts
+    TouchArea { }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape || event.text == Key.Return) {
+                root.closed();
+                return accept;
+            }
+            // The page behind must not get the focus
+            return event.text == Key.Tab ? reject : accept;
+        }
+
+        Rectangle {
+            width: min(parent.width - 32px, 400px);
+            height: min(parent.height - 32px, box.preferred-height);
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Palette.border;
+            border-radius: 8px;
+
+            box := VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                Text {
+                    text: Texts.settings;
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+
+                for row[place] in root.rows: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: row.title; }
+                    ComboBox {
+                        accessible-label: row.title;
+                        model: row.choices;
+                        current-index: row.chosen;
+                        selected => { root.set(place, self.current-index); }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    Button {
+                        text: Texts.close;
+                        clicked => { root.closed(); }
+                    }
+                }
+            }
+        }
+    }
+
+    init => { scope.focus(); }
+}
+
 export component MainWindow inherits Window {
     in property <[string]> sources;
     in-out property <int> source;
@@ -179,6 +250,15 @@ export component MainWindow inherits Window {
     callback share();
     callback stop();
     callback about();
+
+    in property <[SettingRow]> settings;
+    /// Their dialog is open.
+    in property <bool> setting;
+    callback open-settings();
+    callback settings-closed();
+    /// Setting and choice, by their place.
+    callback set(int, int);
+
     callback answered(bool, string);
 
     title: "UxCast";
@@ -192,7 +272,33 @@ export component MainWindow inherits Window {
         padding: 20px;
         spacing: 10px;
 
-        Heading { text: Texts.what; }
+        HorizontalLayout {
+            alignment: space-between;
+            Heading {
+                text: Texts.what;
+                vertical-alignment: center;
+            }
+            menu := ContextMenuArea {
+                enabled: false; // only by the button
+                width: open-menu.preferred-width;
+                Menu {
+                    MenuItem {
+                        title: Texts.settings;
+                        activated => { root.open-settings(); }
+                    }
+                    MenuItem {
+                        title: Texts.about;
+                        activated => { root.about(); }
+                    }
+                }
+                open-menu := Button {
+                    icon: @image-url("menu.svg");
+                    colorize-icon: true;
+                    accessible-label: Texts.menu;
+                    clicked => { menu.show({ x: 0px, y: self.height }); }
+                }
+            }
+        }
         Card {
             VerticalLayout {
                 padding: 14px;
@@ -269,11 +375,7 @@ export component MainWindow inherits Window {
             wrap: word-wrap;
         }
         HorizontalLayout {
-            alignment: space-between;
-            Button {
-                text: Texts.about;
-                clicked => { root.about(); }
-            }
+            alignment: center;
             Button {
                 text: Texts.share;
                 primary: true;
@@ -320,6 +422,14 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.setting: SettingsDialog {
+        width: 100%;
+        height: 100%;
+        rows: root.settings;
+        set(setting, choice) => { root.set(setting, choice); }
+        closed => { root.settings-closed(); }
     }
 
     if root.asking: Dialog {

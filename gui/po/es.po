@@ -131,3 +131,30 @@ msgstr "Transmitir el escritorio a un receptor UxPlay"
 
 msgid "Made entirely with AI"
 msgstr "Hecho íntegramente con IA"
+
+msgid "Settings"
+msgstr "Ajustes"
+
+msgid "Frames per second"
+msgstr "Fotogramas por segundo"
+
+msgid "Scaling"
+msgstr "Escalado"
+
+msgid "Fit (black bars)"
+msgstr "Ajustar (franjas negras)"
+
+msgid "Fill (cuts off edges)"
+msgstr "Rellenar (recorta los bordes)"
+
+msgid "Stretch (distorts)"
+msgstr "Estirar (deforma)"
+
+msgid "Video encoder"
+msgstr "Codificador de vídeo"
+
+msgid "Automatic"
+msgstr "Automático"
+
+msgid "Cannot save the settings"
+msgstr "No se pueden guardar los ajustes"

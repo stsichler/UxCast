@@ -32,14 +32,14 @@ pub fn tr(text: &'static str) -> &'static str {
 }
 
 /// The languages the user wants, best first, as `de_AT`, `de`.
-#[cfg(not(any(windows, slint_window)))]
+#[cfg(not(any(windows, slint_gui)))]
 fn wanted() -> Vec<String> {
     let names = gtk::glib::language_names();
     names.iter().map(|name| name.to_string()).collect()
 }
 
 /// The languages the user wants, best first, as `de_AT`, `de`.
-#[cfg(all(slint_window, not(windows)))]
+#[cfg(all(slint_gui, not(windows)))]
 fn wanted() -> Vec<String> {
     let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(set);
@@ -78,7 +78,7 @@ fn wanted() -> Vec<String> {
 }
 
 /// `de_AT.UTF-8` as `de_AT` and `de`.
-#[cfg(any(slint_window, test))]
+#[cfg(any(slint_gui, test))]
 fn with_general<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut all = Vec::new();
     for name in names.filter(|name| !name.is_empty()) {
@@ -177,6 +177,7 @@ mod tests {
         let sources = [
             include_str!("choices.rs"),
             include_str!("cli.rs"),
+            include_str!("settings.rs"),
             include_str!("share.rs"),
             include_str!("gtk/dialogs.rs"),
             include_str!("gtk/window.rs"),

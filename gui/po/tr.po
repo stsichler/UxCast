@@ -131,3 +131,30 @@ msgstr "Masaüstünü bir UxPlay alıcısına yansıtın"
 
 msgid "Made entirely with AI"
 msgstr "Tamamen yapay zekâ ile yapıldı"
+
+msgid "Settings"
+msgstr "Ayarlar"
+
+msgid "Frames per second"
+msgstr "Saniyedeki kare sayısı"
+
+msgid "Scaling"
+msgstr "Ölçekleme"
+
+msgid "Fit (black bars)"
+msgstr "Sığdır (siyah şeritler)"
+
+msgid "Fill (cuts off edges)"
+msgstr "Doldur (kenarları keser)"
+
+msgid "Stretch (distorts)"
+msgstr "Uzat (görüntüyü bozar)"
+
+msgid "Video encoder"
+msgstr "Video kodlayıcı"
+
+msgid "Automatic"
+msgstr "Otomatik"
+
+msgid "Cannot save the settings"
+msgstr "Ayarlar kaydedilemiyor"

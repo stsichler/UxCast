@@ -52,9 +52,9 @@ second, and leave `-h265` off.
 - Sound: whatever the default output plays (PulseAudio, PipeWire or
   Windows), compressed without loss.
 - Video: H.264, or H.265 if the receiver accepts it (UxPlay `-h265`) and a
-  hardware encoder works. Encoders: NVIDIA NVENC, VA-API (Intel, AMD; Linux),
-  Quick Sync (Intel) and Media Foundation (AMD) on Windows; in software x264
-  and OpenH264 (Linux) or the encoder of Windows.
+  hardware encoder works. Encoders: NVIDIA NVENC, Intel Quick Sync,
+  AMD, and on Linux VA-API (Intel, AMD); in software x264 and OpenH264 (Linux) or
+  the encoder of Windows.
 - Plays 100 ms late to even out the network; `--latency` changes that.
 - Constant memory use: buffers are created at the start and then reused.
 - Icon in the panel or taskbar while streaming, with a menu to stop. On GNOME and KDE with
@@ -69,22 +69,22 @@ second, and leave `-h265` off.
 Packages for x64 and ARM64 are on the
 [releases page](https://github.com/stsichler/UxCast/releases):
 
-- **Windows 11:** `uxcast-…-setup.exe`, with desktop app and command-line tool. Then start UxCast in
+- **Windows 11:** `uxcast-…-setup.exe`, with GUI and command-line tool. Then start UxCast in
   the Start menu, or use `uxcast` in a new terminal.
   It is not signed yet, so Windows may warn: *More info*, *Run anyway*.
 - **Debian 12, Ubuntu 24.04 or newer:** `sudo apt install ./uxcast_….deb`
 - **Fedora:** `sudo dnf install ./uxcast-….rpm`
 - **openSUSE Leap 16, Tumbleweed:** `sudo zypper install --allow-unsigned-rpm ./uxcast-….rpm`
-- **Arch Linux:** the [recipe](packaging/arch/PKGBUILD) builds a package, without the desktop
-  app: `makepkg -si`
+- **Arch Linux:** the [recipe](packaging/arch/PKGBUILD) builds a package, without the
+  GUI: `makepkg -si`
 
-- **Desktop app (`.deb`, `.rpm`):** the package `uxcast` is only the command-line tool. Also
+- **GUI (`.deb`, `.rpm`):** the package `uxcast` is only the command-line tool. Also
   install one of these, not both:
   - `uxcast-gui-slint`: for any desktop, needs few other packages.
   - `uxcast-gui-gtk`: for GNOME. Needs Debian 13, Ubuntu 24.04 or newer.
 - **Any Linux, without installing libraries on the system:** the
   [Flatpak](https://flatpak.org/setup/):
-  `flatpak install --user ./uxcast-….flatpak`. It has the desktop app, too. In a terminal, use
+  `flatpak install --user ./uxcast-….flatpak`. It has the GUI, too. In a terminal, use
   `flatpak run --command=uxcast io.github.stsichler.UxCast` instead of `uxcast`. It keeps its
   own list of known receivers.
 
@@ -111,6 +111,10 @@ programs install it, so you probably have it; without it Windows reports that
 - Optional, for VA-API: access to `/dev/udmabuf`; saves memory traffic.
 - Older Intel graphics on Debian and Ubuntu encode only with the package
   `intel-media-va-driver-non-free`.
+- Optional, for Quick Sync (`--encoder qsv`): Intel's runtime, on Debian and Ubuntu
+  `libmfx-gen1.2`. VA-API uses the same hardware without it.
+- An encoder is missing in `uxcast encoders` after installing its driver: delete GStreamer's
+  cache, `rm -r ~/.cache/gstreamer-1.0`.
 
 On Debian and Ubuntu:
 
@@ -132,7 +136,7 @@ Needs Rust 1.85 or newer, and:
 cargo build --release    # creates target/release/uxcast
 ```
 
-The desktop app, `uxcast-gui`, starts the `uxcast` next to it, else the one in `PATH`:
+The GUI, `uxcast-gui`, starts the `uxcast` next to it, else the one in `PATH`:
 
 ```sh
 cargo build --release --manifest-path gui/Cargo.toml --target-dir target
@@ -158,9 +162,12 @@ uxcast scan                       # list receivers
 uxcast cast                       # mirror to the only receiver, until Ctrl+C
 uxcast cast "Living Room" -t 60   # to a named receiver, for 60 s
 uxcast sources                    # list monitors and windows
+uxcast encoders                   # list the video encoders of this computer
 uxcast cast --window "Player"     # only the window with this in its title
 uxcast capture -t 5               # test capture and encoding, no receiver
 ```
+
+The GUI has frame rate, scaling and encoder in its menu under *Settings*, and remembers them.
 
 Without `--monitor`, X11 sends several monitors as one wide picture, Windows only the
 primary one.
@@ -170,7 +177,7 @@ On Wayland the desktop asks once which screen to share. `--monitor ask` asks aga
 All commands and parameters: `uxcast --help`.
 
 **For other programs**, e.g. a graphical interface: `scan --json`, `sources --json`,
-and `cast --json`. The latter reports one JSON object per line, and reads from
+`encoders --json`, and `cast --json`. The latter reports one JSON object per line, and reads from
 standard input: `yes` or `no` after `ask_trust`, the PIN after `ask_pin`, and `stop`.
 It also stops when standard input is closed. The events are in
 [`src/status.rs`](src/status.rs).

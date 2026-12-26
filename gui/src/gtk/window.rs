@@ -1,6 +1,6 @@
-//! The window: one page to choose, one while sharing.
+//! The GUI: one page to choose, one while sharing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -10,6 +10,7 @@ use crate::APP_ID;
 use crate::choices::{Choice, choices};
 use crate::cli::{self, Receiver};
 use crate::i18n::tr;
+use crate::settings::{Setting, Settings};
 use crate::share::{Question, Running, View, share};
 
 use super::dialogs;
@@ -40,12 +41,15 @@ struct Ui {
     /// Shown while there are no receivers.
     none: adw::ActionRow,
     found: RefCell<Vec<Found>>,
-    /// Not in the window: gives the others their group, and is on if none is.
+    /// Not shown: gives the others their group, and is on if none is.
     nobody: gtk::CheckButton,
     start: gtk::Button,
     status: adw::StatusPage,
     stop: gtk::Button,
     running: Running,
+    settings: RefCell<Settings>,
+    /// The dialog for them is open, or about to be.
+    setting: Cell<bool>,
 }
 
 pub fn open(app: &adw::Application) {
@@ -116,6 +120,7 @@ impl Ui {
             .activate(|window: &adw::ApplicationWindow, _, _| about_dialog().present(Some(window)))
             .build();
         let entries = gio::Menu::new();
+        entries.append(Some(tr("Settings")), Some("win.settings"));
         entries.append(Some(tr("About UxCast")), Some("win.about"));
         let menu = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
@@ -152,6 +157,8 @@ impl Ui {
             status,
             stop,
             running: Running::default(),
+            settings: RefCell::new(Settings::load()),
+            setting: Cell::default(),
         })
     }
 
@@ -166,6 +173,15 @@ impl Ui {
             ui.stop.set_sensitive(false);
             ui.running.stop();
         });
+        let ui = Rc::downgrade(self);
+        let settings = gio::ActionEntry::builder("settings")
+            .activate(move |_: &adw::ApplicationWindow, _, _| {
+                if let Some(ui) = ui.upgrade() {
+                    glib::spawn_future_local(async move { ui.open_settings().await });
+                }
+            })
+            .build();
+        self.window.add_action_entries([settings]);
         // Other windows may have come and gone while this one was in the back
         let ui = Rc::clone(self);
         self.window.connect_is_active_notify(move |window| {
@@ -201,7 +217,7 @@ impl Ui {
         self.choices.borrow().get(place).cloned()
     }
 
-    /// Keep the list of receivers up to date, as long as the window exists.
+    /// Keep the list of receivers up to date, as long as the GUI runs.
     async fn search(self: &Rc<Self>) {
         loop {
             if self.pages.visible_child_name().as_deref() == Some(CHOOSE) {
@@ -278,6 +294,61 @@ impl Ui {
         self.start.set_sensitive(!self.nobody.is_active());
     }
 
+    async fn open_settings(self: &Rc<Self>) {
+        if self.setting.replace(true) {
+            return;
+        }
+        // Without a list there is only the automatic choice
+        let encoders = cli::encoders().await.unwrap_or_default();
+        let group = adw::PreferencesGroup::new();
+        for setting in Setting::ALL {
+            let (choices, place) = self.settings.borrow().choices(setting, &encoders);
+            let labels: Vec<_> = choices.iter().map(|c| c.label.as_str()).collect();
+            let row = adw::ComboRow::builder()
+                .title(setting.title())
+                // In full, below the title
+                .use_subtitle(true)
+                .list_factory(&whole_labels())
+                .model(&gtk::StringList::new(&labels))
+                .selected(place as u32)
+                .build();
+            let ui = Rc::downgrade(self);
+            row.connect_selected_notify(move |row| {
+                if let (Some(ui), Some(choice)) =
+                    (ui.upgrade(), choices.get(row.selected() as usize))
+                {
+                    let result = ui.settings.borrow_mut().set(setting, &choice.value);
+                    if let Err(e) = result {
+                        ui.error(tr("Cannot save the settings"), &e);
+                    }
+                }
+            });
+            group.add(&row);
+        }
+        let page = adw::PreferencesPage::new();
+        page.add(&group);
+        let dialog = adw::PreferencesDialog::builder()
+            .title(tr("Settings"))
+            .content_width(440)
+            .build();
+        dialog.add(&page);
+        let ui = Rc::downgrade(self);
+        dialog.connect_closed(move |_| {
+            if let Some(ui) = ui.upgrade() {
+                ui.setting.set(false);
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// They count for the next cast, not for a running one.
+    fn allow_settings(&self, allow: bool) {
+        let action = self.window.lookup_action("settings");
+        if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
+            action.set_enabled(allow);
+        }
+    }
+
     /// Share until it ends, for whatever reason.
     async fn share(&self) {
         let chosen = |f: &&Found| f.check.is_active();
@@ -294,6 +365,7 @@ impl Ui {
         if !self.sound.is_active() {
             args.push("--no-audio".into());
         }
+        args.extend(self.settings.borrow().args());
         share(self, &self.running, &name, &args).await;
     }
 }
@@ -305,6 +377,7 @@ impl View for Ui {
         if self.pages.visible_child_name().as_deref() != Some(SHARE) {
             self.stop.set_sensitive(true);
             self.pages.set_visible_child_name(SHARE);
+            self.allow_settings(false);
         }
     }
 
@@ -315,6 +388,7 @@ impl View for Ui {
 
     fn show_choices(&self) {
         self.pages.set_visible_child_name(CHOOSE);
+        self.allow_settings(true);
     }
 
     fn tell(&self, text: &str) {

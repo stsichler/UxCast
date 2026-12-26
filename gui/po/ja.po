@@ -131,3 +131,30 @@ msgstr "デスクトップを UxPlay 受信機に表示"
 
 msgid "Made entirely with AI"
 msgstr "すべて AI で作成"
+
+msgid "Settings"
+msgstr "設定"
+
+msgid "Frames per second"
+msgstr "フレームレート (fps)"
+
+msgid "Scaling"
+msgstr "拡大縮小"
+
+msgid "Fit (black bars)"
+msgstr "全体を表示 (黒帯あり)"
+
+msgid "Fill (cuts off edges)"
+msgstr "全面に表示 (端を切り取り)"
+
+msgid "Stretch (distorts)"
+msgstr "引き伸ばし (ゆがみあり)"
+
+msgid "Video encoder"
+msgstr "動画エンコーダー"
+
+msgid "Automatic"
+msgstr "自動"
+
+msgid "Cannot save the settings"
+msgstr "設定を保存できません"

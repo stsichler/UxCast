@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a Flatpak bundle from the programs in the .deb and .rpm: the runtime brings
-# GStreamer with all encoders, so nothing else gets installed on the system. The window
+# GStreamer with all encoders, so nothing else gets installed on the system. The GUI
 # is the one made with Slint: GTK would need the much larger runtime of GNOME.
 # Needs only flatpak, not the SDK.
 # Usage: packaging/linux/flatpak.sh UXCAST UXCAST_GUI LICENSES OUTPUT_FOLDER
@@ -26,7 +26,7 @@ install -Dm644 -t "$share/licenses/$id" "$licenses"/*
 finish=(
     --command=uxcast-gui
     --share=network                             # the receiver
-    --share=ipc --socket=x11 --socket=wayland   # the screen, and the window
+    --share=ipc --socket=x11 --socket=wayland   # the screen, and the GUI
     --socket=pulseaudio                         # the sound
     --device=all                                # encoders; dri lacks /dev/udmabuf
     --system-talk-name=org.freedesktop.Avahi    # find receivers

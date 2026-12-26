@@ -1,4 +1,4 @@
-# Installs UxCast with the given setup, runs it, installs it once more, captures, opens the window,
+# Installs UxCast with the given setup, runs it, installs it once more, captures, opens the GUI,
 # and removes it.
 # Changes the system: for CI or the Windows Sandbox. test-setup.ps1 SETUP_EXE [LOG_FOLDER]
 param([Parameter(Mandatory)] [string]$Setup, [string]$Logs = $env:TEMP)
@@ -35,9 +35,9 @@ for ($i = 0; -not $window.HasExited -and $window.MainWindowTitle -ne 'UxCast' -a
     Start-Sleep -Milliseconds 250
     $window.Refresh()
 }
-Assert 'the window opens' ($window.MainWindowTitle -eq 'UxCast')
+Assert 'the GUI opens' ($window.MainWindowTitle -eq 'UxCast')
 [void]$window.CloseMainWindow()
-Assert 'the window closes' ($window.WaitForExit(10000) -and $window.ExitCode -eq 0)
+Assert 'the GUI closes' ($window.WaitForExit(10000) -and $window.ExitCode -eq 0)
 # Its last search for receivers may still run for some seconds
 $left = @(Get-Process uxcast -ErrorAction SilentlyContinue)
 "still running: $($left.Count)"

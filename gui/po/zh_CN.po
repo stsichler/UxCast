@@ -131,3 +131,30 @@ msgstr "将桌面投射到 UxPlay 接收端"
 
 msgid "Made entirely with AI"
 msgstr "完全由 AI 制作"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Frames per second"
+msgstr "每秒帧数"
+
+msgid "Scaling"
+msgstr "缩放"
+
+msgid "Fit (black bars)"
+msgstr "适应 (有黑边)"
+
+msgid "Fill (cuts off edges)"
+msgstr "填充 (裁掉边缘)"
+
+msgid "Stretch (distorts)"
+msgstr "拉伸 (会变形)"
+
+msgid "Video encoder"
+msgstr "视频编码器"
+
+msgid "Automatic"
+msgstr "自动"
+
+msgid "Cannot save the settings"
+msgstr "无法保存设置"

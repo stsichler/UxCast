@@ -52,6 +52,14 @@ pub struct Window {
     pub program: String,
 }
 
+/// A video encoder of this computer.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Encoder {
+    /// For `--encoder`.
+    pub name: String,
+    pub label: String,
+}
+
 /// What `uxcast cast --json` tells, as far as shown here.
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -67,7 +75,7 @@ pub enum Event {
     },
     Video {
         codec: String,
-        encoder: String,
+        encoder_label: String,
     },
     Streaming,
     Stopping {
@@ -153,6 +161,10 @@ pub async fn receivers() -> Result<Vec<Receiver>, String> {
 
 pub async fn sources() -> Result<Sources, String> {
     list(&["sources", "--json"]).await
+}
+
+pub async fn encoders() -> Result<Vec<Encoder>, String> {
+    list(&["encoders", "--json"]).await
 }
 
 /// A running cast. It ends when this is dropped, or this program ends: that
@@ -267,6 +279,15 @@ mod tests {
         assert_eq!(
             event(r#"{"event":"ask_pin","receiver":"TV"}"#),
             Event::AskPin
+        );
+        assert_eq!(
+            event(
+                r#"{"event":"video","codec":"H.265","encoder":"vah265enc","encoder_label":"VA-API"}"#
+            ),
+            Event::Video {
+                codec: "H.265".into(),
+                encoder_label: "VA-API".into()
+            }
         );
         let stopping = |reason| Event::Stopping { reason };
         assert_eq!(

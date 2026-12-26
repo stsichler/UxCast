@@ -131,3 +131,30 @@ msgstr "Diffuser le bureau sur un récepteur UxPlay"
 
 msgid "Made entirely with AI"
 msgstr "Entièrement réalisé avec l’IA"
+
+msgid "Settings"
+msgstr "Paramètres"
+
+msgid "Frames per second"
+msgstr "Images par seconde"
+
+msgid "Scaling"
+msgstr "Mise à l’échelle"
+
+msgid "Fit (black bars)"
+msgstr "Ajuster (bandes noires)"
+
+msgid "Fill (cuts off edges)"
+msgstr "Remplir (coupe les bords)"
+
+msgid "Stretch (distorts)"
+msgstr "Étirer (déforme)"
+
+msgid "Video encoder"
+msgstr "Encodeur vidéo"
+
+msgid "Automatic"
+msgstr "Automatique"
+
+msgid "Cannot save the settings"
+msgstr "Impossible d’enregistrer les paramètres"

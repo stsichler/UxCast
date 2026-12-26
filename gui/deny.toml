@@ -1,4 +1,4 @@
-# Licenses that may go into the window: those of uxcast (../deny.toml) and some more
+# Licenses that may go into the GUI: those of uxcast (../deny.toml) and some more
 # that the GPL 3 allows. Slint is used under the GPL.
 [graph]
 targets = [

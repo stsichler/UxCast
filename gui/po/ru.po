@@ -131,3 +131,30 @@ msgstr "Показ рабочего стола на приёмнике UxPlay"
 
 msgid "Made entirely with AI"
 msgstr "Полностью создано с помощью ИИ"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Frames per second"
+msgstr "Кадров в секунду"
+
+msgid "Scaling"
+msgstr "Масштабирование"
+
+msgid "Fit (black bars)"
+msgstr "Вписать (чёрные полосы)"
+
+msgid "Fill (cuts off edges)"
+msgstr "Заполнить (обрезает края)"
+
+msgid "Stretch (distorts)"
+msgstr "Растянуть (искажает)"
+
+msgid "Video encoder"
+msgstr "Видеокодер"
+
+msgid "Automatic"
+msgstr "Автоматически"
+
+msgid "Cannot save the settings"
+msgstr "Не удаётся сохранить настройки"

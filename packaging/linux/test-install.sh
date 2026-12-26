@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install the packages in a fresh container of a distribution, capture and encode a test
-# pattern there, and open the windows. Needs an X server that anyone may use: Xvfb :7 -ac
+# pattern there, and open the GUIs. Needs an X server that anyone may use: Xvfb :7 -ac
 # Usage: docker run --rm -v DIR:/packages:ro -v "$PWD/packaging/linux:/test:ro" \
 #            -v /tmp/.X11-unix:/tmp/.X11-unix -e DISPLAY=:7 IMAGE /test/test-install.sh
 set -eu
@@ -33,7 +33,7 @@ else
     exit 1
 fi
 
-# Usage: window NAME: install that package, open the window for some seconds, remove it
+# Usage: window NAME: install that package, open the GUI for some seconds, remove it
 window() {
     install "$1"
     status=0

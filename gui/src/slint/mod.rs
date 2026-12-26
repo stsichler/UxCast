@@ -1,4 +1,4 @@
-//! The window made with Slint (`window.slint`).
+//! The GUI made with Slint (`window.slint`).
 
 use std::cell::{Cell, RefCell};
 use std::process::ExitCode;
@@ -11,6 +11,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
 use crate::choices::{Choice, choices};
 use crate::cli::{self, Receiver};
 use crate::i18n::tr;
+use crate::settings::{self, Setting, Settings};
 use crate::share::{Question, Running, View, share};
 
 slint::slint! {
@@ -37,6 +38,11 @@ struct Ui {
     /// Gets the answer to the dialog that is open.
     answer: Cell<Option<oneshot::Sender<Answer>>>,
     message: Timer,
+    settings: RefCell<Settings>,
+    /// What each of them can be, as shown in their dialog.
+    offered: RefCell<Vec<Vec<settings::Choice>>>,
+    /// Why they are not saved; shown when their dialog closes, as an open list would hide it.
+    unsaved: RefCell<Option<String>>,
 }
 
 pub fn run() -> ExitCode {
@@ -48,6 +54,9 @@ pub fn run() -> ExitCode {
             running: Running::default(),
             answer: Cell::default(),
             message: Timer::default(),
+            settings: RefCell::new(Settings::load()),
+            offered: RefCell::default(),
+            unsaved: RefCell::default(),
         });
         ui.connect();
         let result = ui.window.run();
@@ -79,7 +88,7 @@ fn new_window() -> Result<MainWindow, slint::PlatformError> {
     MainWindow::new()
 }
 
-/// Run `task` in the thread of the window.
+/// Run `task` in the thread of the GUI.
 fn spawn(task: impl Future<Output = ()> + 'static) {
     // Fails only without a window
     let _ = slint::spawn_local(task);
@@ -108,6 +117,8 @@ impl Ui {
         texts.set_cancel(tr("Cancel").into());
         texts.set_close(tr("Close").into());
         texts.set_about(tr("About UxCast").into());
+        texts.set_settings(tr("Settings").into());
+        texts.set_menu(tr("Main Menu").into());
         self.window
             .set_none_title(tr("Searching for receivers…").into());
 
@@ -127,6 +138,27 @@ impl Ui {
         self.window.on_about(move || {
             if let Some(ui) = ui.upgrade() {
                 ui.about();
+            }
+        });
+        let ui = Rc::downgrade(self);
+        self.window.on_open_settings(move || {
+            if let Some(ui) = ui.upgrade() {
+                spawn(async move { ui.open_settings().await });
+            }
+        });
+        let ui = Rc::downgrade(self);
+        self.window.on_set(move |setting, choice| {
+            if let Some(ui) = ui.upgrade() {
+                ui.set(setting as usize, choice as usize);
+            }
+        });
+        let ui = Rc::downgrade(self);
+        self.window.on_settings_closed(move || {
+            if let Some(ui) = ui.upgrade() {
+                ui.window.set_setting(false);
+                if let Some(e) = ui.unsaved.take() {
+                    ui.error(tr("Cannot save the settings"), &e);
+                }
             }
         });
         let ui = Rc::downgrade(self);
@@ -237,7 +269,35 @@ impl Ui {
         if !self.window.get_sound() {
             args.push("--no-audio".into());
         }
+        args.extend(self.settings.borrow().args());
         share(self, &self.running, &receiver.name, &args).await;
+    }
+
+    async fn open_settings(&self) {
+        // Without a list there is only the automatic choice
+        let encoders = cli::encoders().await.unwrap_or_default();
+        let (mut rows, mut offered) = (Vec::new(), Vec::new());
+        for setting in Setting::ALL {
+            let (choices, place) = self.settings.borrow().choices(setting, &encoders);
+            rows.push(SettingRow {
+                title: setting.title().into(),
+                choices: model(choices.iter().map(|c| c.label.as_str().into())),
+                chosen: place as i32,
+            });
+            offered.push(choices);
+        }
+        self.offered.replace(offered);
+        self.window.set_settings(model(rows.into_iter()));
+        self.window.set_setting(true);
+    }
+
+    fn set(&self, setting: usize, choice: usize) {
+        let offered = self.offered.borrow();
+        let choice = offered.get(setting).and_then(|all| all.get(choice));
+        if let (Some(&setting), Some(choice)) = (Setting::ALL.get(setting), choice) {
+            let result = self.settings.borrow_mut().set(setting, &choice.value);
+            self.unsaved.replace(result.err());
+        }
     }
 
     fn open_dialog(&self, mut dialog: DialogContent) -> oneshot::Receiver<Answer> {

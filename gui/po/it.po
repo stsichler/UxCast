@@ -131,3 +131,30 @@ msgstr "Trasmettere il desktop a un ricevitore UxPlay"
 
 msgid "Made entirely with AI"
 msgstr "Realizzato interamente con l’IA"
+
+msgid "Settings"
+msgstr "Impostazioni"
+
+msgid "Frames per second"
+msgstr "Fotogrammi al secondo"
+
+msgid "Scaling"
+msgstr "Ridimensionamento"
+
+msgid "Fit (black bars)"
+msgstr "Adatta (bande nere)"
+
+msgid "Fill (cuts off edges)"
+msgstr "Riempi (taglia i bordi)"
+
+msgid "Stretch (distorts)"
+msgstr "Allunga (deforma)"
+
+msgid "Video encoder"
+msgstr "Codificatore video"
+
+msgid "Automatic"
+msgstr "Automatico"
+
+msgid "Cannot save the settings"
+msgstr "Impossibile salvare le impostazioni"

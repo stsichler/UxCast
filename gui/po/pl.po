@@ -131,3 +131,30 @@ msgstr "Przesyłanie obrazu pulpitu do odbiornika UxPlay"
 
 msgid "Made entirely with AI"
 msgstr "W całości stworzone z pomocą AI"
+
+msgid "Settings"
+msgstr "Ustawienia"
+
+msgid "Frames per second"
+msgstr "Klatki na sekundę"
+
+msgid "Scaling"
+msgstr "Skalowanie"
+
+msgid "Fit (black bars)"
+msgstr "Dopasuj (czarne pasy)"
+
+msgid "Fill (cuts off edges)"
+msgstr "Wypełnij (przycina krawędzie)"
+
+msgid "Stretch (distorts)"
+msgstr "Rozciągnij (zniekształca)"
+
+msgid "Video encoder"
+msgstr "Koder wideo"
+
+msgid "Automatic"
+msgstr "Automatycznie"
+
+msgid "Cannot save the settings"
+msgstr "Nie można zapisać ustawień"

@@ -40,7 +40,7 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libadwaita-1-dev
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - name: The window, with GTK and with Slint
+      - name: The GUI, with GTK and with Slint
         working-directory: gui
         run: |
           cargo fmt --check
@@ -71,9 +71,9 @@ jobs:
           path: target/files
       - name: Test and package
         run: docker run --rm -v "$PWD:/src" -w /src rust:1-bookworm packaging/linux/build.sh target/files/*/
-      - name: Test and package the window with GTK
+      - name: Test and package the GUI with GTK
         run: docker run --rm -v "$PWD:/src" -w /src ubuntu:24.04 packaging/linux/build-gui.sh gtk target/files/*/
-      - name: Test and package the window with Slint
+      - name: Test and package the GUI with Slint
         run: docker run --rm -v "$PWD:/src" -w /src rust:1-bookworm packaging/linux/build-gui.sh slint target/files/*/
       - name: Install and capture
         run: |
@@ -128,7 +128,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
-      - name: The window
+      - name: The GUI
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test the window and build its packages (.deb and .rpm), in a container of the oldest
+# Test the GUI and build its packages (.deb and .rpm), in a container of the oldest
 # supported system: for GTK that with libadwaita 1.5, for Slint the same as for uxcast.
 # Usage: packaging/linux/build-gui.sh gtk|slint LICENSES   (folder that scripts/release-files.sh fills)
 # In: docker run --rm -v "$PWD:/src" -w /src ubuntu:24.04 packaging/linux/build-gui.sh gtk ...

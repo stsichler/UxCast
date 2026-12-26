@@ -131,3 +131,30 @@ msgstr ""
 
 msgid "Made entirely with AI"
 msgstr ""
+
+msgid "Settings"
+msgstr ""
+
+msgid "Frames per second"
+msgstr ""
+
+msgid "Scaling"
+msgstr ""
+
+msgid "Fit (black bars)"
+msgstr ""
+
+msgid "Fill (cuts off edges)"
+msgstr ""
+
+msgid "Stretch (distorts)"
+msgstr ""
+
+msgid "Video encoder"
+msgstr ""
+
+msgid "Automatic"
+msgstr ""
+
+msgid "Cannot save the settings"
+msgstr ""

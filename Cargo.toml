@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["airplay", "screencast", "mirroring", "uxplay", "wayland"]
 categories = ["command-line-utilities", "multimedia::video"]
 
-# The window is a workspace of its own: its libraries need newer versions of some
+# The GUI is a workspace of its own: its libraries need newer versions of some
 # crates, which in turn need a newer Rust
 [workspace]
 exclude = ["gui"]
