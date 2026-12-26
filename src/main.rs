@@ -1,5 +1,8 @@
 //! uxcast - stream the Linux or Windows desktop to a UxPlay receiver.
 
+// Until there is capture for Android (see `media/android.rs`)
+#![cfg_attr(target_os = "android", allow(dead_code))]
+
 mod capture;
 mod cast;
 mod clock;
@@ -11,6 +14,7 @@ mod media;
 mod os;
 mod proto;
 mod status;
+#[cfg_attr(target_os = "android", path = "tray/android.rs")]
 mod tray;
 mod trust;
 

@@ -11,6 +11,10 @@ use std::time::Duration;
 use anyhow::Result;
 use serde::Serialize;
 
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+use android::browse;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
