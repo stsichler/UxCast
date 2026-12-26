@@ -1,7 +1,7 @@
 # Maintainer: Stefan Sichler <stsichler@web.de>
 # For the AUR, see README.md: set pkgver, then updpkgsums && makepkg --printsrcinfo > .SRCINFO
 pkgname=uxcast
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Stream the desktop to UxPlay'
 arch=(x86_64 aarch64)
@@ -14,6 +14,8 @@ optdepends=(
     'avahi: find receivers on the network'
     'gst-plugin-pipewire: capture the screen on Wayland'
     'gst-plugin-va: encode on Intel and AMD graphics'
+    'gst-plugin-qsv: encode with Intel Quick Sync, needs vpl-gpu-rt'
+    'vpl-gpu-rt: for gst-plugin-qsv'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=(SKIP)
