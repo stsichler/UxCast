@@ -190,6 +190,7 @@ fn start_video(
     status::report(&Event::Video {
         codec: stream.codec().name(),
         encoder: stream.encoder_name(),
+        encoder_label: stream.encoder_label(),
     });
     Ok((stream, sender))
 }

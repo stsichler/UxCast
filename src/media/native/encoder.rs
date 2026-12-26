@@ -51,8 +51,18 @@ impl Encoder {
         self != Encoder::Auto && (self.is_hardware() || codec == Codec::H264)
     }
 
-    /// Name to show, like in the help; the same for all codecs.
+    /// Whether this computer has it.
+    pub fn available(self) -> bool {
+        find(self, Codec::H264).is_ok_and(|found| found.is_some())
+    }
+
+    /// Name to show; the same for all codecs.
     pub fn name(self, _: Codec) -> &'static str {
+        self.label()
+    }
+
+    /// Name for users.
+    pub fn label(self) -> &'static str {
         match self {
             Encoder::Auto => "auto",
             Encoder::Nvenc => "NVIDIA NVENC",

@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 
 use media::sources::Part;
 use media::{AudioConfig, AudioSource, CodecChoice, Encoder, VideoConfig, VideoSource, Zoom};
@@ -66,6 +66,12 @@ enum Command {
     },
     /// List monitors and windows for --monitor and --window
     Sources {
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the video encoders of this computer for --encoder
+    Encoders {
         /// Print JSON instead of a table
         #[arg(long)]
         json: bool,
@@ -266,6 +272,7 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Scan { json, timeout } => cmd_scan(json, timeout),
         Command::Sources { json } => cmd_sources(json),
+        Command::Encoders { json } => cmd_encoders(json),
         Command::Capture { time, media, dump } => capture::run(
             time,
             media.video().as_ref(),
@@ -325,6 +332,23 @@ fn cmd_sources(json: bool) -> Result<()> {
     println!("Windows:");
     for w in windows {
         println!("  {}  {}  ({})", w.id, w.title, w.program);
+    }
+    Ok(())
+}
+
+fn cmd_encoders(json: bool) -> Result<()> {
+    media::init()?;
+    let all = Encoder::CANDIDATES.iter().filter(|e| e.available());
+    let all = all.filter_map(|e| Some((e.to_possible_value()?.get_name().to_owned(), e.label())));
+    if json {
+        let all: Vec<_> = all
+            .map(|(name, label)| serde_json::json!({ "name": name, "label": label }))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&all)?);
+        return Ok(());
+    }
+    for (name, label) in all {
+        println!("{name}  {label}");
     }
     Ok(())
 }

@@ -32,7 +32,7 @@ const DROPPED_FRAMES: u32 = 3;
 pub enum Encoder {
     #[cfg_attr(
         target_os = "linux",
-        doc = "First one that works: nvenc, va, x264, openh264"
+        doc = "First one that works: nvenc, va, qsv, x264, openh264"
     )]
     #[cfg_attr(
         all(windows, software_encoders),
@@ -53,7 +53,6 @@ pub enum Encoder {
     #[cfg(target_os = "linux")]
     Va,
     /// Intel Quick Sync Video (qsvh264enc, qsvh265enc)
-    #[cfg(windows)]
     Qsv,
     /// Media Foundation: the graphics driver's encoder, e.g. AMD, or else the
     /// one of Windows (software, H.264 only) (mfh264enc, mfh265enc)
@@ -72,7 +71,6 @@ impl Encoder {
         Encoder::Nvenc,
         #[cfg(target_os = "linux")]
         Encoder::Va,
-        #[cfg(windows)]
         Encoder::Qsv,
         #[cfg(windows)]
         Encoder::Mf,
@@ -88,6 +86,28 @@ impl Encoder {
             #[cfg(software_encoders)]
             Encoder::X264 | Encoder::Openh264 => false,
             _ => true,
+        }
+    }
+
+    /// Whether this computer has it.
+    pub fn available(self) -> bool {
+        self.element(Codec::H264).is_some_and(element_exists)
+    }
+
+    /// Name for users.
+    pub fn label(self) -> &'static str {
+        match self {
+            Encoder::Auto => "auto",
+            Encoder::Nvenc => "NVIDIA NVENC",
+            #[cfg(target_os = "linux")]
+            Encoder::Va => "VA-API",
+            Encoder::Qsv => "Intel Quick Sync Video",
+            #[cfg(windows)]
+            Encoder::Mf => "Media Foundation",
+            #[cfg(software_encoders)]
+            Encoder::X264 => "x264 (CPU)",
+            #[cfg(software_encoders)]
+            Encoder::Openh264 => "OpenH264 (CPU)",
         }
     }
 
@@ -126,9 +146,7 @@ impl Encoder {
             (Encoder::Va, Codec::H264) => "vah264enc",
             #[cfg(target_os = "linux")]
             (Encoder::Va, Codec::H265) => "vah265enc",
-            #[cfg(windows)]
             (Encoder::Qsv, Codec::H264) => "qsvh264enc",
-            #[cfg(windows)]
             (Encoder::Qsv, Codec::H265) => "qsvh265enc",
             #[cfg(windows)]
             (Encoder::Mf, Codec::H264) => "mfh264enc",
@@ -161,6 +179,12 @@ impl Encoder {
             Codec::H264 => "profile=high",
             Codec::H265 => "profile=main",
         };
+        // Else H.265 at 60 frames per second is too slow; not tried on Windows
+        let speed = if cfg!(target_os = "linux") {
+            "target-usage=7 "
+        } else {
+            ""
+        };
         match self {
             #[cfg(target_os = "linux")]
             Encoder::Nvenc if element.starts_with("nvcuda") => format!(
@@ -179,9 +203,8 @@ impl Encoder {
                  bitrate={kbps} key-int-max={gop} ! {caps},{profile}"
             ),
             // Every keyframe is an IDR frame by default
-            #[cfg(windows)]
             Encoder::Qsv => format!(
-                "{element} rate-control=cbr low-latency=true b-frames=0 ref-frames=1 \
+                "{element} rate-control=cbr low-latency=true b-frames=0 ref-frames=1 {speed}\
                  bitrate={kbps} gop-size={gop} ! {caps},{profile}"
             ),
             #[cfg(windows)]
@@ -562,9 +585,7 @@ mod tests {
             (Codec::H264, Encoder::Va, "h264parse"),
             #[cfg(target_os = "linux")]
             (Codec::H265, Encoder::Va, "h265parse"),
-            #[cfg(windows)]
             (Codec::H264, Encoder::Qsv, "h264parse"),
-            #[cfg(windows)]
             (Codec::H265, Encoder::Qsv, "h265parse"),
         ]);
     }
@@ -618,7 +639,7 @@ mod tests {
     #[test]
     fn candidates() {
         #[cfg(target_os = "linux")]
-        const HARDWARE: &[Encoder] = &[Encoder::Nvenc, Encoder::Va];
+        const HARDWARE: &[Encoder] = &[Encoder::Nvenc, Encoder::Va, Encoder::Qsv];
         #[cfg(windows)]
         const HARDWARE: &[Encoder] = &[Encoder::Nvenc, Encoder::Qsv, Encoder::Mf];
         #[cfg(software_encoders)]
@@ -889,13 +910,11 @@ mod tests {
         check_stream(Codec::H265, Encoder::Va);
     }
 
-    #[cfg(windows)]
     #[test]
     fn qsv_h264_test_pattern() {
         check_stream(Codec::H264, Encoder::Qsv);
     }
 
-    #[cfg(windows)]
     #[test]
     fn qsv_h265_test_pattern() {
         check_stream(Codec::H265, Encoder::Qsv);

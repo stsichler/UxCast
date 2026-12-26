@@ -235,6 +235,10 @@ impl VideoStream {
         self.encoder.name(self.codec)
     }
 
+    pub fn encoder_label(&self) -> &'static str {
+        self.encoder.label()
+    }
+
     /// Next encoded frame, or `None` if none arrived within `timeout`.
     /// Works on preallocated buffers unless the codec data changes.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<&VideoFrame>> {

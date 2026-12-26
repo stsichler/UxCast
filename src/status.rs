@@ -90,7 +90,10 @@ pub enum Event<'a> {
     },
     Video {
         codec: &'a str,
+        /// Technical name, e.g. the element of GStreamer.
         encoder: &'a str,
+        /// Name for users, as `uxcast encoders` shows it.
+        encoder_label: &'a str,
     },
     Streaming,
     Stopping {
@@ -140,7 +143,7 @@ impl fmt::Display for Event<'_> {
             Self::Trusted { receiver } => write!(f, "{receiver:?} is now a known receiver"),
             // The error says it all
             Self::KeyChanged { .. } => Ok(()),
-            Self::Video { codec, encoder } => write!(f, "video: {codec} ({encoder})"),
+            Self::Video { codec, encoder, .. } => write!(f, "video: {codec} ({encoder})"),
             Self::Streaming => write!(f, "streaming (Ctrl+C to stop)"),
             Self::Stopping { reason } => match reason {
                 Reason::User | Reason::Time => Ok(()),

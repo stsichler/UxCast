@@ -1,5 +1,5 @@
 //! Screen and sound capture on Linux (X11, Wayland, PulseAudio/PipeWire), and
-//! ways through graphics memory for VA-API encoders.
+//! ways through graphics memory for the encoders of Intel and AMD.
 
 mod memdup;
 mod outputs;
@@ -180,7 +180,7 @@ pub fn gpu_routes(
     encoder: Encoder,
 ) -> Vec<(Route, &'static str)> {
     let mut routes = Vec::new();
-    if encoder != Encoder::Va || !element_exists("vapostproc") {
+    if !matches!(encoder, Encoder::Va | Encoder::Qsv) || !element_exists("vapostproc") {
         return routes;
     }
     let (w, h) = (cfg.width, cfg.height);
