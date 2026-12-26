@@ -1,0 +1,48 @@
+:root {
+  --back: #fff; --box: #f5f6f8; --text: #1b2942; --soft: #55607a; --line: #dde1e8;
+  --link: #b83a00; --button: #c43e00; --button-text: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #141a26; --box: #1d2534; --text: #f0f3f8; --soft: #a9b3c6; --line: #323c50;
+    --link: #ff9d4d; --button: #ff8a1f; --button-text: #1b1206;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--back); color: var(--text); font: 17px/1.55 system-ui, sans-serif; }
+main, footer { max-width: 60rem; margin: 0 auto; padding: 0 1.25rem; }
+a { color: var(--link); }
+h1 { margin: 0 0 1rem; font-size: 2.1rem; line-height: 1.2; text-wrap: balance; }
+h2 { margin: 3.5rem 0 1rem; font-size: 1.45rem; }
+img { max-width: 100%; height: auto; }
+code { font: .9em ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.logo { display: block; width: 210px; margin: 2rem 0 2.5rem; }
+.top { display: grid; grid-template-columns: 1fr 340px; gap: 3rem; align-items: center; }
+.top p { margin: 0 0 1.25rem; }
+.shot { border: 1px solid var(--line); border-radius: 8px; }
+.buttons { display: flex; flex-wrap: wrap; gap: .75rem; }
+.button { padding: .6rem 1.2rem; border: 1px solid var(--line); border-radius: 8px; color: var(--text);
+  font-weight: 600; text-decoration: none; }
+.button.main { background: var(--button); border-color: var(--button); color: var(--button-text); }
+.button:hover { text-decoration: underline; }
+.note { padding: .9rem 1.2rem; background: var(--box); border-radius: 8px; }
+.wide { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .6rem 1rem .6rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.top .version { margin: 1rem 0 0; color: var(--soft); font-size: .9rem; }
+li { margin: .35rem 0; }
+footer { margin-top: 4rem; padding-bottom: 2.5rem; color: var(--soft); font-size: .9rem; }
+
+/* Version history */
+select { padding: .3rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: var(--box);
+  color: var(--text); font: inherit; }
+.release { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+.release h2 { margin: 0; }
+.date { margin: 0 0 1rem; color: var(--soft); }
+.notes { overflow-x: auto; }
+
+@media (max-width: 760px) {
+  .top { grid-template-columns: 1fr; gap: 2rem; }
+  .shot { max-width: 340px; }
+}

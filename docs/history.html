@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Version history – UxCast</title>
+<meta name="description" content="Release notes of all versions of UxCast.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="uxcast.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <a href="./"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="uxcast-logo-dark.svg">
+    <img class="logo" src="uxcast-logo.svg" alt="UxCast" width="494" height="128">
+  </picture></a>
+
+  <h1>Version history</h1>
+  <p id="filter" hidden>
+    <label>Your version: <select id="since"><option value="">show all</option></select></label>
+    – shows what changed since then.
+  </p>
+  <div id="releases"><p>Loading…</p></div>
+  <noscript><p>Needs JavaScript. All release notes are also on
+    <a href="https://github.com/stsichler/UxCast/releases">GitHub</a>.</p></noscript>
+</main>
+
+<footer>
+  <p><a href="./">Project page</a> · <a href="https://github.com/stsichler/UxCast/releases">Releases on GitHub</a></p>
+</footer>
+
+<script>
+  // Reads the release notes from GitHub, so the page is always up to date
+  const api = 'https://api.github.com/repos/stsichler/UxCast/releases?per_page=100&page=';
+  const list = document.getElementById('releases');
+  const since = document.getElementById('since');
+
+  async function load() {
+    let all = [];
+    for (let page = 1; ; page++) {
+      const response = await fetch(api + page, { headers: { Accept: 'application/vnd.github.html+json' } });
+      if (!response.ok) throw new Error(response.status);
+      const part = await response.json();
+      all = all.concat(part);
+      if (part.length < 100) break;
+    }
+    return all.filter(release => !release.draft && !release.prerelease)
+              .sort((a, b) => b.published_at.localeCompare(a.published_at));
+  }
+
+  function show(releases) {
+    list.textContent = releases.length ? '' : 'No version has been released yet.';
+    for (const release of releases) {
+      const section = document.createElement('section');
+      section.className = 'release';
+      section.id = release.tag_name;
+      const heading = document.createElement('h2');
+      const link = document.createElement('a');
+      link.href = release.html_url;
+      link.textContent = release.name || release.tag_name;
+      heading.append(link);
+      const date = document.createElement('p');
+      date.className = 'date';
+      date.textContent = new Date(release.published_at)
+        .toLocaleDateString('en', { year: 'numeric', month: 'long', day: 'numeric' });
+      const notes = document.createElement('div');
+      notes.className = 'notes';
+      notes.innerHTML = release.body_html || '';  // rendered and sanitized by GitHub
+      section.append(heading, date, notes);
+      list.append(section);
+    }
+  }
+
+  function filter(releases) {
+    const index = releases.findIndex(release => release.tag_name === since.value);
+    releases.forEach((release, i) => {
+      document.getElementById(release.tag_name).hidden = index >= 0 && i >= index;
+    });
+    const url = new URL(location.href);
+    if (since.value) url.searchParams.set('since', since.value); else url.searchParams.delete('since');
+    history.replaceState(null, '', url);
+  }
+
+  load().then(releases => {
+    show(releases);
+    for (const release of releases.slice(1)) since.add(new Option(release.tag_name, release.tag_name));
+    document.getElementById('filter').hidden = releases.length < 2;
+    since.value = new URLSearchParams(location.search).get('since') || '';
+    if (since.selectedIndex < 0) since.value = '';
+    since.onchange = () => filter(releases);
+    filter(releases);
+    if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  }).catch(() => {
+    list.innerHTML = '<p>Could not load the release notes. They are also on ' +
+      '<a href="https://github.com/stsichler/UxCast/releases">GitHub</a>.</p>';
+  });
+</script>
+</body>
+</html>
