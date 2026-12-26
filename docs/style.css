@@ -17,7 +17,7 @@ h1 { margin: 0 0 1rem; font-size: 2.1rem; line-height: 1.2; text-wrap: balance; 
 h2 { margin: 3.5rem 0 1rem; font-size: 1.45rem; }
 img { max-width: 100%; height: auto; }
 code { font: .9em ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
-.logo { display: block; width: 210px; margin: 2rem 0 2.5rem; }
+.logo { display: block; width: 360px; margin: 2.5rem 0 3rem; }
 .top { display: grid; grid-template-columns: 1fr 340px; gap: 3rem; align-items: center; }
 .top p { margin: 0 0 1.25rem; }
 .shot { border: 1px solid var(--line); border-radius: 8px; }
