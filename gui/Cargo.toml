@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 description = "GUI for UxCast: choose what to mirror to which UxPlay receiver"
 license = "GPL-3.0-or-later"
+homepage = "https://stsichler.github.io/UxCast/"
 repository = "https://github.com/stsichler/UxCast"
 
 [workspace]

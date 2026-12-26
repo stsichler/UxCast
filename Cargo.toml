@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 description = "Mirror the Linux or Windows desktop (picture and sound) to a UxPlay receiver"
 license = "GPL-3.0-or-later"
+homepage = "https://stsichler.github.io/UxCast/"
 repository = "https://github.com/stsichler/UxCast"
 readme = "README.md"
 keywords = ["airplay", "screencast", "mirroring", "uxplay", "wayland"]

@@ -13,7 +13,8 @@
     <p>Made entirely with AI.</p>
   </description>
   <launchable type="desktop-id">io.github.stsichler.UxCast.desktop</launchable>
-  <url type="homepage">https://github.com/stsichler/UxCast</url>
+  <url type="homepage">https://stsichler.github.io/UxCast/</url>
   <url type="bugtracker">https://github.com/stsichler/UxCast/issues</url>
+  <url type="vcs-browser">https://github.com/stsichler/UxCast</url>
   <content_rating type="oars-1.1"/>
 </component>

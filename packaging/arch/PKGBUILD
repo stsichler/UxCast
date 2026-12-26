@@ -5,7 +5,7 @@ pkgver=0.2.0
 pkgrel=1
 pkgdesc='Stream the desktop to UxPlay'
 arch=(x86_64 aarch64)
-url='https://github.com/stsichler/UxCast'
+url='https://stsichler.github.io/UxCast/'
 license=(GPL-3.0-or-later)
 # good: PulseAudio and X11, bad-libs: parsers and NVENC, ugly: x264 for machines without one of the encoders below
 depends=(glib2 glibc gst-plugins-bad-libs gst-plugins-base-libs gst-plugins-good gst-plugins-ugly gstreamer libgcc)
@@ -17,7 +17,7 @@ optdepends=(
     'gst-plugin-qsv: encode with Intel Quick Sync, needs vpl-gpu-rt'
     'vpl-gpu-rt: for gst-plugin-qsv'
 )
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::https://github.com/stsichler/UxCast/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=(SKIP)
 
 prepare() {

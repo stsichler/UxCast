@@ -11,6 +11,8 @@
 machine**, e.g. a Raspberry Pi on a TV. The receiver is
 [UxPlay](https://github.com/FDH2/UxPlay), the open-source AirPlay server.
 
+[Project page](https://stsichler.github.io/UxCast/)
+
 > **Made entirely with AI:** UxCast is vibe-coded – all of its code, tests and
 > documentation were written by [Claude](https://claude.ai) (Anthropic),
 > directed by its author.
