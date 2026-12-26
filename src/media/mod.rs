@@ -4,7 +4,7 @@
 //! choice of the encoder, and bringing the data into the form that AirPlay
 //! needs. The rest is in a `backend`: GStreamer (`gst`) on Linux, Windows' own
 //! means (`native`) on Windows, or there with the feature `gstreamer` also
-//! `gst`; `android` is a stub so far. A backend offers:
+//! `gst`; `android` on Android. A backend offers:
 //!
 //! - `init`, and `Encoder`: the encoders to choose from;
 //! - `open`: the ways (`Attempt`) to capture and encode the screen
@@ -20,6 +20,8 @@ pub mod alac;
 mod android;
 mod audio;
 pub mod bitstream;
+#[cfg(not(gst))]
+mod frames;
 #[cfg(gst)]
 mod gst;
 mod h264;
@@ -49,6 +51,8 @@ use native as backend;
 #[cfg(all(windows, gst))]
 use {windows as _, windows_core as _};
 
+#[cfg(target_os = "android")]
+pub use android::{Surface, next_surface};
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
 #[cfg(not(windows))]
 pub use backend::list_sources;

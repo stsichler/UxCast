@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="receiver">Empfänger</string>
+    <string name="start">Übertragung starten</string>
+    <string name="stop">Stoppen</string>
+    <string name="ready">Bereit</string>
+    <string name="not_allowed">Die Bildschirmaufnahme wurde nicht erlaubt</string>
+    <string name="connecting">Verbinde mit %s …</string>
+    <string name="streaming">Übertragung läuft (%s)</string>
+    <string name="stopping">Wird beendet …</string>
+    <string name="stopped">Beendet nach %1$d s (Bilder: %2$d)</string>
+    <string name="failed">Übertragung unerwartet beendet</string>
+    <string name="trust_title">Diesem Empfänger vertrauen?</string>
+    <string name="trust">%1$s ist noch nicht bekannt. Sein Schlüssel:\n\n%2$s</string>
+    <string name="yes">Vertrauen</string>
+    <string name="no">Abbrechen</string>
+    <string name="pin_title">PIN, die der Empfänger zeigt</string>
+    <string name="ok">OK</string>
+    <string name="channel">Übertragung</string>
+</resources>

@@ -1,0 +1,308 @@
+package io.github.stsichler.uxcast
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.ParcelFileDescriptor
+import android.os.RemoteException
+import android.system.Os
+import android.system.OsConstants
+import android.util.Log
+import java.io.FileOutputStream
+import java.io.IOException
+import kotlin.concurrent.thread
+import kotlin.system.exitProcess
+import org.json.JSONException
+import org.json.JSONObject
+
+/**
+ * Streams the screen until stopped. Runs `uxcast cast --json` in a thread, and talks to it through
+ * standard input and output like the graphical interface on computers. The process ends with it.
+ */
+class CastService : Service() {
+    private val handler = Handler(Looper.getMainLooper(), ::onMessage)
+    private val messenger = Messenger(handler)
+
+    /** The window, if there is one. */
+    private var window: Messenger? = null
+    private var state = State("", running = true)
+    private var streaming = false
+    private var stopping = false
+
+    /** The Rust part told how it ended. */
+    private var ended = false
+
+    /** Nothing more to tell. */
+    private var finished = false
+    private var codec = ""
+    private var projection: MediaProjection? = null
+    private var input: FileOutputStream? = null
+
+    override fun onBind(intent: Intent): IBinder = messenger.binder
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when {
+            intent == null -> stopSelf()
+            intent.action == ACTION_STOP -> stopCast()
+            projection == null -> start(intent)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun start(intent: Intent) {
+        val receiver = intent.getStringExtra(EXTRA_RECEIVER).orEmpty()
+        state = State(getString(R.string.connecting, receiver), running = true)
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, getString(R.string.channel), NotificationManager.IMPORTANCE_LOW)
+        )
+        // Android wants this before the projection
+        startForeground(
+            NOTIFICATION,
+            notification(),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+        )
+        @Suppress("DEPRECATION")
+        val permission: Intent? = intent.getParcelableExtra(EXTRA_PERMISSION)
+        val projection = permission?.let {
+            getSystemService(MediaProjectionManager::class.java)
+                .getMediaProjection(Activity.RESULT_OK, it)
+        }
+        if (projection == null) {
+            show(State(getString(R.string.not_allowed), running = false))
+            stopSelf()
+            return
+        }
+        this.projection = projection
+        projection.registerCallback(
+            object : MediaProjection.Callback() {
+                // By the user or the system, e.g. when the device is locked
+                override fun onStop() = stopCast()
+            },
+            handler,
+        )
+        connectStandardStreams()
+        Os.setenv("XDG_CONFIG_HOME", filesDir.path, true)
+        val arguments = listOf(
+            "cast", receiver, "--json", "--no-audio", "--size", "${WIDTH}x$HEIGHT",
+        )
+        Os.setenv(Native.ARGUMENTS, arguments.joinToString("\n"), true)
+        thread(name = "cast") {
+            Native.run()
+            closeOutput()
+        }
+        thread(name = "surfaces", isDaemon = true) { provideScreen(projection) }
+    }
+
+    /** Draw the screen into the surface of each new encoder. */
+    private fun provideScreen(projection: MediaProjection) {
+        var display: VirtualDisplay? = null
+        while (true) {
+            val surface = Native.nextSurface() ?: continue
+            try {
+                // Android allows only one display for each permission
+                display?.surface = surface
+                display = display ?: projection.createVirtualDisplay(
+                    "UxCast", WIDTH, HEIGHT, resources.displayMetrics.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null,
+                )
+            } catch (e: SecurityException) {
+                // The projection has just ended
+                Log.w(TAG, "cannot capture", e)
+            }
+        }
+    }
+
+    /** Make this side's ends of two pipes the standard input, output and error of the process. */
+    private fun connectStandardStreams() {
+        val (stdin, answers) = ParcelFileDescriptor.createPipe()
+        val (events, stdout) = ParcelFileDescriptor.createPipe()
+        Os.dup2(stdin.fileDescriptor, OsConstants.STDIN_FILENO)
+        Os.dup2(stdout.fileDescriptor, OsConstants.STDOUT_FILENO)
+        Os.dup2(stdout.fileDescriptor, OsConstants.STDERR_FILENO)
+        stdin.close()
+        stdout.close()
+        input = ParcelFileDescriptor.AutoCloseOutputStream(answers)
+        thread(name = "events") {
+            ParcelFileDescriptor.AutoCloseInputStream(events).bufferedReader().forEachLine { line ->
+                Log.i(TAG, line)
+                val event = try {
+                    JSONObject(line)
+                } catch (_: JSONException) {
+                    return@forEachLine
+                }
+                handler.post { onEvent(event) }
+            }
+            handler.post(::finish)
+        }
+    }
+
+    /** Lets the thread that reads the events come to an end. */
+    private fun closeOutput() {
+        val nothing = Os.open("/dev/null", OsConstants.O_WRONLY, 0)
+        Os.dup2(nothing, OsConstants.STDOUT_FILENO)
+        Os.dup2(nothing, OsConstants.STDERR_FILENO)
+        Os.close(nothing)
+    }
+
+    private fun onEvent(event: JSONObject) {
+        val receiver = event.optString("receiver")
+        when (event.optString("event")) {
+            "ask_trust" -> show(
+                state.copy(
+                    question = State.Question.TRUST,
+                    key = event.optString("key"),
+                    receiver = receiver,
+                )
+            )
+            "ask_pin" -> show(state.copy(question = State.Question.PIN, receiver = receiver))
+            "video" -> codec = event.optString("codec")
+            "streaming" -> {
+                streaming = true
+                if (!stopping) show(State(getString(R.string.streaming, codec), running = true))
+            }
+            "stopping" -> show(State(getString(R.string.stopping), running = true))
+            "stopped" -> {
+                ended = true
+                val pictures = event.optJSONObject("video")?.optInt("frames") ?: 0
+                val seconds = event.optDouble("seconds", 0.0).toInt()
+                show(State(getString(R.string.stopped, seconds, pictures), running = true))
+            }
+            "error" -> {
+                ended = true
+                show(State(event.optString("message"), running = true))
+            }
+        }
+    }
+
+    private fun onMessage(message: Message): Boolean {
+        when (message.what) {
+            MESSAGE_WINDOW -> {
+                window = message.replyTo
+                show(state)
+            }
+            MESSAGE_ANSWER -> {
+                show(state.copy(question = State.Question.NONE))
+                send(message.data.getString(EXTRA_ANSWER).orEmpty())
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    private fun send(line: String) {
+        try {
+            input?.write("${line.replace("\n", "")}\n".toByteArray())
+        } catch (e: IOException) {
+            Log.w(TAG, "cannot answer", e)
+        }
+    }
+
+    private fun stopCast() {
+        if (stopping || finished) return
+        stopping = true
+        show(State(getString(R.string.stopping), running = true))
+        send("stop")
+        // It may hang, e.g. while connecting
+        handler.postDelayed(::finish, if (streaming) 6000 else 1000)
+    }
+
+    private fun finish() {
+        if (finished) return
+        val text = when {
+            stopping && !streaming -> getString(R.string.ready)
+            ended -> state.text
+            else -> getString(R.string.failed)
+        }
+        show(State(text, running = false))
+        finished = true
+        projection?.stop()
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        exitProcess(0)
+    }
+
+    private fun show(new: State) {
+        if (finished) return
+        state = new
+        try {
+            window?.send(Message.obtain(null, MESSAGE_STATE).apply { data = new.toBundle() })
+        } catch (_: RemoteException) {
+            window = null
+        }
+        if (new.running) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+        }
+    }
+
+    private fun notification(): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this, 0, Intent(this, CastService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.symbol)
+            .setContentTitle(state.text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(Notification.Action.Builder(null, getString(R.string.stop), stop).build())
+            .apply {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                }
+            }
+            .build()
+    }
+
+    companion object {
+        private const val TAG = "UxCast"
+        private const val CHANNEL = "cast"
+        private const val NOTIFICATION = 1
+        private const val WIDTH = 1920
+        private const val HEIGHT = 1080
+
+        const val ACTION_STOP = "stop"
+        const val EXTRA_RECEIVER = "receiver"
+        const val EXTRA_PERMISSION = "permission"
+        const val EXTRA_ANSWER = "answer"
+
+        /** From the window: tell the state from now on. */
+        const val MESSAGE_WINDOW = 1
+
+        /** From the window: the answer to a question. */
+        const val MESSAGE_ANSWER = 2
+
+        /** To the window. */
+        const val MESSAGE_STATE = 3
+
+        fun start(context: Context, receiver: String, permission: Intent) {
+            val intent = Intent(context, CastService::class.java)
+                .putExtra(EXTRA_RECEIVER, receiver)
+                .putExtra(EXTRA_PERMISSION, permission)
+            context.startForegroundService(intent)
+        }
+    }
+}

@@ -1,8 +1,11 @@
-//! uxcast - stream the Linux or Windows desktop to a UxPlay receiver.
+//! uxcast - stream the Linux or Windows desktop, or the screen of an Android
+//! device, to a UxPlay receiver.
 
-// Until there is capture for Android (see `media/android.rs`)
+// The app does not use everything (see `app.rs`), nor has it `main`
 #![cfg_attr(target_os = "android", allow(dead_code))]
 
+#[cfg(target_os = "android")]
+mod app;
 mod capture;
 mod cast;
 mod clock;
@@ -251,7 +254,19 @@ fn parse_size(s: &str) -> Result<(u32, u32)> {
 
 fn main() {
     let cli = Cli::from_arg_matches(&cli().get_matches()).unwrap_or_else(|e| e.exit());
-    let code = match run(cli) {
+    let code = run_and_report(cli);
+    // Everything is torn down at this point. End without the C exit
+    // handlers: after a stalled NVENC encoder, the NVIDIA driver's handler
+    // blocks forever (seen with driver/GStreamer 1.24).
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    os::exit_now(code)
+}
+
+/// Returns the exit code.
+fn run_and_report(cli: Cli) -> i32 {
+    match run(cli) {
         Ok(()) => 0,
         Err(e) => {
             let message = if status::is_json() {
@@ -262,14 +277,7 @@ fn main() {
             status::report(&status::Event::Error { message });
             1
         }
-    };
-    // Everything is torn down at this point. End without the C exit
-    // handlers: after a stalled NVENC encoder, the NVIDIA driver's handler
-    // blocks forever (seen with driver/GStreamer 1.24).
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
-    os::exit_now(code)
+    }
 }
 
 fn run(cli: Cli) -> Result<()> {

@@ -1,0 +1,68 @@
+plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "io.github.stsichler.uxcast"
+    compileSdk = 36
+    buildToolsVersion = "36.1.0"
+
+    defaultConfig {
+        applicationId = "io.github.stsichler.uxcast"
+        minSdk = 29 // the first that lets apps capture sound
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.2.0"
+    }
+}
+
+// The Rust part, see ../native. The debug version also runs in emulators.
+val targets = mapOf(
+    "debug" to mapOf("arm64-v8a" to "aarch64", "x86_64" to "x86_64", "x86" to "i686"),
+    "release" to mapOf("arm64-v8a" to "aarch64"),
+)
+
+abstract class CargoBuild : DefaultTask() {
+    @get:Input abstract val architectures: MapProperty<String, String>
+    @get:Internal abstract val repository: DirectoryProperty
+    @get:Internal abstract val cargoTarget: DirectoryProperty
+    @get:OutputDirectory abstract val libraries: DirectoryProperty
+    @get:Inject abstract val exec: ExecOperations
+    @get:Inject abstract val files: FileSystemOperations
+
+    init {
+        outputs.upToDateWhen { false } // cargo knows better
+    }
+
+    @TaskAction
+    fun build() {
+        val triples = architectures.get().mapValues { "${it.value}-linux-android" }
+        exec.exec {
+            workingDir(repository)
+            environment("CARGO_TARGET_DIR", cargoTarget.get().asFile.path)
+            commandLine(
+                listOf("scripts/cargo-android.sh", "build", "--locked", "--release") +
+                    listOf("--manifest-path", "android/native/Cargo.toml") +
+                    triples.values.flatMap { listOf("--target", it) }
+            )
+        }
+        files.sync {
+            into(libraries)
+            for ((abi, triple) in triples) {
+                from(cargoTarget.file("$triple/release/libuxcast.so")) { into(abi) }
+            }
+        }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val name = variant.name.replaceFirstChar { it.uppercase() }
+        val cargo = tasks.register<CargoBuild>("cargoBuild$name") {
+            architectures.set(targets.getValue(variant.buildType!!))
+            repository.set(rootProject.layout.projectDirectory.dir(".."))
+            cargoTarget.set(rootProject.layout.projectDirectory.dir("../target/android"))
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(cargo, CargoBuild::libraries)
+    }
+}

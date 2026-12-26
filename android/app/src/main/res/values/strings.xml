@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">UxCast</string>
+    <string name="receiver">Receiver</string>
+    <string name="receiver_hint" translatable="false">HOST:PORT</string>
+    <string name="start">Start streaming</string>
+    <string name="stop">Stop</string>
+    <string name="ready">Ready</string>
+    <string name="not_allowed">Capturing the screen was not allowed</string>
+    <string name="connecting">Connecting to %s …</string>
+    <string name="streaming">Streaming (%s)</string>
+    <string name="stopping">Stopping …</string>
+    <string name="stopped">Stopped after %1$d s (pictures: %2$d)</string>
+    <string name="failed">Streaming ended unexpectedly</string>
+    <string name="trust_title">Trust this receiver?</string>
+    <string name="trust">%1$s is not known yet. Its key:\n\n%2$s</string>
+    <string name="yes">Trust</string>
+    <string name="no">Cancel</string>
+    <string name="pin_title">PIN shown by the receiver</string>
+    <string name="ok">OK</string>
+    <string name="channel">Streaming</string>
+</resources>

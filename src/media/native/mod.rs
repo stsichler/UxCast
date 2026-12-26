@@ -5,12 +5,11 @@
 //! A video stream runs a thread that takes the newest picture of the screen
 //! at each frame time, scales it to NV12 in graphics memory and hands it to
 //! the encoder (see [`video`]). Encoded frames reach the caller in buffers
-//! from a fixed pool ([`frames`]).
+//! from a fixed pool ([`super::frames`]).
 
 mod audio;
 mod cursor;
 mod encoder;
-mod frames;
 mod scale;
 mod screen;
 mod shader;
