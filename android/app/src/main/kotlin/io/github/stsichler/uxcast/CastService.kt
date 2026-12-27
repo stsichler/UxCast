@@ -1,13 +1,14 @@
 package io.github.stsichler.uxcast
 
+import android.Manifest
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -23,7 +24,9 @@ import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.system.Os
 import android.system.OsConstants
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import java.io.FileOutputStream
 import java.io.IOException
 import kotlin.concurrent.thread
@@ -50,6 +53,9 @@ class CastService : Service() {
 
     /** Nothing more to tell. */
     private var finished = false
+
+    /** Android tells the size of what is captured. */
+    private var contentSized = false
     private var codec = ""
     private var projection: MediaProjection? = null
     private var input: FileOutputStream? = null
@@ -94,14 +100,29 @@ class CastService : Service() {
             object : MediaProjection.Callback() {
                 // By the user or the system, e.g. when the device is locked
                 override fun onStop() = stopCast()
+
+                // Android 14: the user may choose a single app
+                override fun onCapturedContentResize(width: Int, height: Int) {
+                    contentSized = true
+                    Native.setScreenSize(width, height)
+                }
             },
             handler,
         )
+        followScreenSize()
         connectStandardStreams()
         Os.setenv("XDG_CONFIG_HOME", filesDir.path, true)
-        val arguments = listOf(
-            "cast", receiver, "--json", "--no-audio", "--size", "${WIDTH}x$HEIGHT",
-        )
+        Os.setenv(Native.SERVICES, intent.getStringExtra(EXTRA_SERVICES) ?: "[]", true)
+        val sound = intent.getBooleanExtra(EXTRA_SOUND, false) &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val arguments = listOf("cast", "--json", "--zoom", intent.getStringExtra(EXTRA_ZOOM) ?: "fit") +
+            (if (sound) emptyList() else listOf("--no-audio")) +
+            listOf("--", receiver)
+        if (sound) {
+            val (samples, pipe) = ParcelFileDescriptor.createPipe()
+            Os.setenv(Native.SOUND, samples.detachFd().toString(), true)
+            thread(name = "sound", isDaemon = true) { Sound(projection).run(pipe) }
+        }
         Os.setenv(Native.ARGUMENTS, arguments.joinToString("\n"), true)
         thread(name = "cast") {
             Native.run()
@@ -110,16 +131,41 @@ class CastService : Service() {
         thread(name = "surfaces", isDaemon = true) { provideScreen(projection) }
     }
 
-    /** Draw the screen into the surface of each new encoder. */
+    /** The Rust part cuts out what is wanted, for which it has to know the shape of the screen. */
+    private fun followScreenSize() {
+        val manager = getSystemService(DisplayManager::class.java)
+        fun update() {
+            if (contentSized) return
+            val size = DisplayMetrics()
+            @Suppress("DEPRECATION") // the successor is for windows, not for services
+            manager.getDisplay(Display.DEFAULT_DISPLAY)?.getRealMetrics(size)
+            Native.setScreenSize(size.widthPixels, size.heightPixels)
+        }
+        update()
+        manager.registerDisplayListener(
+            object : DisplayManager.DisplayListener {
+                override fun onDisplayChanged(id: Int) {
+                    if (id == Display.DEFAULT_DISPLAY) update()
+                }
+
+                override fun onDisplayAdded(id: Int) = Unit
+                override fun onDisplayRemoved(id: Int) = Unit
+            },
+            handler,
+        )
+    }
+
+    /** Draw the screen into the surface of each new capture. */
     private fun provideScreen(projection: MediaProjection) {
         var display: VirtualDisplay? = null
         while (true) {
             val surface = Native.nextSurface() ?: continue
+            val size = Native.surfaceSize()
             try {
                 // Android allows only one display for each permission
                 display?.surface = surface
                 display = display ?: projection.createVirtualDisplay(
-                    "UxCast", WIDTH, HEIGHT, resources.displayMetrics.densityDpi,
+                    "UxCast", size ushr 16, size and 0xffff, resources.displayMetrics.densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null,
                 )
             } catch (e: SecurityException) {
@@ -281,12 +327,17 @@ class CastService : Service() {
         private const val TAG = "UxCast"
         private const val CHANNEL = "cast"
         private const val NOTIFICATION = 1
-        private const val WIDTH = 1920
-        private const val HEIGHT = 1080
 
         const val ACTION_STOP = "stop"
         const val EXTRA_RECEIVER = "receiver"
         const val EXTRA_PERMISSION = "permission"
+
+        /** The receivers found, for [Native.SERVICES]. */
+        const val EXTRA_SERVICES = "services"
+
+        /** For `--zoom`. */
+        const val EXTRA_ZOOM = "zoom"
+        const val EXTRA_SOUND = "sound"
         const val EXTRA_ANSWER = "answer"
 
         /** From the window: tell the state from now on. */
@@ -297,12 +348,5 @@ class CastService : Service() {
 
         /** To the window. */
         const val MESSAGE_STATE = 3
-
-        fun start(context: Context, receiver: String, permission: Intent) {
-            val intent = Intent(context, CastService::class.java)
-                .putExtra(EXTRA_RECEIVER, receiver)
-                .putExtra(EXTRA_PERMISSION, permission)
-            context.startForegroundService(intent)
-        }
     }
 }

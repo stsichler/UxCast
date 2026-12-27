@@ -1,7 +1,5 @@
-//! System audio capture (WASAPI loopback of the default output) and a test
-//! tone, as 44100 Hz / 16 bit / stereo PCM.
+//! System audio capture (WASAPI loopback of the default output), as 44100 Hz / 16 bit / stereo PCM.
 
-use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -17,6 +15,7 @@ use super::{Agile, init};
 use crate::media::alac::{CHANNELS, SAMPLE_RATE};
 use crate::media::frames::{Pool, Unit};
 use crate::media::screen_clock::Timer;
+use crate::media::tone::Tone;
 use crate::media::{AudioConfig, AudioSource};
 
 /// Bytes of one sample of all channels.
@@ -43,7 +42,7 @@ pub struct Audio {
 
 enum Source {
     System(Box<Agile<System>>),
-    Test(Tone),
+    Test(Tone, Timer),
 }
 
 impl Audio {
@@ -51,7 +50,10 @@ impl Audio {
         init()?;
         let source = match cfg.source {
             AudioSource::Monitor => Source::System(Box::new(Agile(System::open()?))),
-            AudioSource::Test => Source::Test(Tone::start()?),
+            AudioSource::Test => {
+                let timer = Timer::new().context("Windows too old: no precise timers")?;
+                Source::Test(Tone::start(), timer)
+            }
         };
         Ok(Self {
             source,
@@ -66,7 +68,7 @@ impl Audio {
         let unit = |data: &[u8], time| pool.unit(data, time, false, stop);
         match &mut self.source {
             Source::System(system) => system.0.next(timeout, unit),
-            Source::Test(tone) => Ok(tone.next(timeout, unit)),
+            Source::Test(tone, timer) => Ok(tone.next(timeout, |t| timer.wait(t), unit)),
         }
     }
 
@@ -342,60 +344,6 @@ impl Drop for Loopback {
             let _ = self.capture.Stop();
             let _ = self.silence.Stop();
         }
-    }
-}
-
-/// A sine tone, as if captured.
-struct Tone {
-    timer: Timer,
-    start: Duration,
-    /// Samples (per channel) so far.
-    position: u64,
-}
-
-impl Tone {
-    const HERTZ: f64 = 440.0;
-    const VOLUME: f64 = 0.2;
-    /// Samples (per channel) in a piece of sound: 10 ms.
-    const PIECE: usize = SAMPLE_RATE as usize / 100;
-
-    fn start() -> Result<Self> {
-        Ok(Self {
-            timer: Timer::new().context("Windows too old: no precise timers")?,
-            start: crate::clock::now(),
-            position: 0,
-        })
-    }
-
-    fn time(&self, position: u64) -> Duration {
-        self.start + Duration::from_nanos(position * 1_000_000_000 / u64::from(SAMPLE_RATE))
-    }
-
-    fn next(
-        &mut self,
-        timeout: Duration,
-        unit: impl Fn(&[u8], Duration) -> Option<Unit>,
-    ) -> Option<Unit> {
-        // It is complete when its last sample was "heard"
-        let due = self.time(self.position + Self::PIECE as u64);
-        let left = due.saturating_sub(crate::clock::now());
-        if !left.is_zero() {
-            self.timer.wait(left.min(timeout));
-        }
-        if left > timeout {
-            return None;
-        }
-        let mut data = [0; Self::PIECE * FRAME_BYTES];
-        for (i, frame) in data.chunks_exact_mut(FRAME_BYTES).enumerate() {
-            let seconds = (self.position + i as u64) as f64 / f64::from(SAMPLE_RATE);
-            let value = (seconds * Self::HERTZ * TAU).sin() * Self::VOLUME * f64::from(i16::MAX);
-            for sample in frame.chunks_exact_mut(2) {
-                sample.copy_from_slice(&(value as i16).to_le_bytes());
-            }
-        }
-        let time = self.time(self.position);
-        self.position += Self::PIECE as u64;
-        unit(&data, time)
     }
 }
 

@@ -34,6 +34,8 @@ mod native;
 #[cfg(windows)]
 mod screen_clock;
 pub mod sources;
+#[cfg(not(gst))]
+mod tone;
 mod video;
 #[cfg(windows)]
 mod windows_list;
@@ -52,7 +54,7 @@ use native as backend;
 use {windows as _, windows_core as _};
 
 #[cfg(target_os = "android")]
-pub use android::{Surface, next_surface};
+pub use android::{next_surface, set_screen_size, sound_wanted_within};
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
 #[cfg(not(windows))]
 pub use backend::list_sources;

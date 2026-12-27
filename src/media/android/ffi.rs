@@ -1,5 +1,6 @@
-//! What we use of the NDK's `media/NdkMediaCodec.h`, `media/NdkMediaFormat.h`
-//! and `android/native_window.h`.
+//! What we use of the NDK's `media/NdkMediaCodec.h`, `media/NdkMediaFormat.h`,
+//! `media/NdkImageReader.h`, `android/native_window.h` and
+//! `android/hardware_buffer.h`.
 
 #![allow(non_camel_case_types)]
 
@@ -20,6 +21,27 @@ pub struct AMediaFormat {
 #[repr(C)]
 pub struct ANativeWindow {
     _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct AHardwareBuffer {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct AImageReader {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct AImage {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct AImageReader_ImageListener {
+    pub context: *mut c_void,
+    pub on_image: Option<unsafe extern "C" fn(*mut c_void, *mut AImageReader)>,
 }
 
 #[repr(C)]
@@ -77,17 +99,44 @@ unsafe extern "C" {
     pub fn AMediaFormat_new() -> *mut AMediaFormat;
     pub fn AMediaFormat_delete(format: *mut AMediaFormat) -> media_status_t;
     pub fn AMediaFormat_setInt32(format: *mut AMediaFormat, name: *const c_char, value: i32);
-    pub fn AMediaFormat_setInt64(format: *mut AMediaFormat, name: *const c_char, value: i64);
-    pub fn AMediaFormat_setFloat(format: *mut AMediaFormat, name: *const c_char, value: f32);
     pub fn AMediaFormat_setString(
         format: *mut AMediaFormat,
         name: *const c_char,
         value: *const c_char,
     );
+
+    pub fn AImageReader_newWithUsage(
+        width: i32,
+        height: i32,
+        format: i32,
+        usage: u64,
+        max_images: i32,
+        reader: *mut *mut AImageReader,
+    ) -> media_status_t;
+    pub fn AImageReader_delete(reader: *mut AImageReader);
+    pub fn AImageReader_getWindow(
+        reader: *mut AImageReader,
+        window: *mut *mut ANativeWindow,
+    ) -> media_status_t;
+    pub fn AImageReader_setImageListener(
+        reader: *mut AImageReader,
+        listener: *mut AImageReader_ImageListener,
+    ) -> media_status_t;
+    pub fn AImageReader_acquireLatestImage(
+        reader: *mut AImageReader,
+        image: *mut *mut AImage,
+    ) -> media_status_t;
+    pub fn AImage_delete(image: *mut AImage);
+    pub fn AImage_getHardwareBuffer(
+        image: *const AImage,
+        buffer: *mut *mut AHardwareBuffer,
+    ) -> media_status_t;
 }
 
 #[link(name = "android")]
 unsafe extern "C" {
     pub fn ANativeWindow_acquire(window: *mut ANativeWindow);
     pub fn ANativeWindow_release(window: *mut ANativeWindow);
+    pub fn AHardwareBuffer_acquire(buffer: *mut AHardwareBuffer);
+    pub fn AHardwareBuffer_release(buffer: *mut AHardwareBuffer);
 }

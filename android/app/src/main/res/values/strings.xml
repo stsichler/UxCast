@@ -2,7 +2,16 @@
 <resources>
     <string name="app_name" translatable="false">UxCast</string>
     <string name="receiver">Receiver</string>
-    <string name="receiver_hint" translatable="false">HOST:PORT</string>
+    <string name="address_hint" translatable="false">HOST:PORT</string>
+    <string name="enter_address">Enter address …</string>
+    <string name="not_open">%s (UxPlay needs option -open)</string>
+    <string name="zoom">Shape of the picture</string>
+    <string-array name="zoom">
+        <item>Whole screen, black bars</item>
+        <item>Fill, cut off edges</item>
+        <item>Fill, distorted</item>
+    </string-array>
+    <string name="sound">Send sound</string>
     <string name="start">Start streaming</string>
     <string name="stop">Stop</string>
     <string name="ready">Ready</string>

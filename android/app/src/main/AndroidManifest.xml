@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android asks for this also if only the sound of apps is captured -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- No backup: it would copy the identity of this device to others -->
     <application

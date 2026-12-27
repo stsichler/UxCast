@@ -16,14 +16,42 @@
             android:layout_height="wrap_content"
             android:text="@string/receiver" />
 
-        <EditText
+        <Spinner
             android:id="@+id/receiver"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="@string/receiver_hint"
+            android:contentDescription="@string/receiver"
+            android:minHeight="48dp" />
+
+        <EditText
+            android:id="@+id/address"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/address_hint"
             android:importantForAutofill="no"
             android:inputType="textUri"
             android:minHeight="48dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/zoom" />
+
+        <Spinner
+            android:id="@+id/zoom"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:contentDescription="@string/zoom"
+            android:minHeight="48dp" />
+
+        <Switch
+            android:id="@+id/sound"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:minHeight="48dp"
+            android:text="@string/sound" />
 
         <Button
             android:id="@+id/button"

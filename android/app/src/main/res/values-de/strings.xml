@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="receiver">Empfänger</string>
+    <string name="enter_address">Adresse eingeben …</string>
+    <string name="not_open">%s (UxPlay braucht die Option -open)</string>
+    <string name="zoom">Bildformat</string>
+    <string-array name="zoom">
+        <item>Ganzer Bildschirm, schwarze Balken</item>
+        <item>Füllen, Ränder abschneiden</item>
+        <item>Füllen, verzerrt</item>
+    </string-array>
+    <string name="sound">Ton übertragen</string>
     <string name="start">Übertragung starten</string>
     <string name="stop">Stoppen</string>
     <string name="ready">Bereit</string>

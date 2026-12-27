@@ -1,33 +1,42 @@
-//! Android: MediaCodec encodes what the app draws into the encoder's input
-//! surface (see `app.rs`). No sound yet.
-//!
-//! The system scales the screen to the size of the video, with black bars. An
-//! unchanged screen gives only a few frames, then none until it changes.
+//! Android: a thread takes the newest picture of the screen ([`screen`]) at
+//! each frame time and draws it, scaled, into the input surface of a MediaCodec
+//! encoder ([`gl`], [`codec`]). The app provides the screen and the sound (see
+//! `app.rs`).
 
-use std::ffi::CStr;
-use std::ptr::{NonNull, null_mut};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Condvar, Mutex};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Error, Result, bail};
 use clap::ValueEnum;
 
-use super::audio::AudioConfig;
 use super::bitstream::Codec;
 use super::frames::{Pool, Unit};
 use super::sources::{Monitor, Part, Window};
-use super::video::{FRAME_BUFFER, VideoConfig, VideoSource, Zoom};
+use super::video::{FIRST_FRAME_TIMEOUT, FRAME_BUFFER, VideoConfig, VideoSource, Zoom};
 
+mod codec;
 mod ffi;
+mod gl;
+mod screen;
+mod sound;
 
-use ffi::ANativeWindow;
+use codec::{MediaCodec, Surface};
+use gl::Painter;
+use screen::{Events, Screen, Woken};
+
+pub use screen::{next_surface, set_screen_size};
+pub use sound::{Audio, wanted_within as sound_wanted_within};
 
 /// Only one encoded frame is in use at a time; a spare one.
 const UNIT_BUFFERS: usize = 2;
 
 /// Limit for the encoder to deliver the keyframe asked for.
 const KEYFRAME_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Limit for the capture thread to end; one that hangs goes on without us.
+const STOP_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub fn init() -> Result<()> {
     Ok(())
@@ -73,219 +82,6 @@ impl Encoder {
     }
 }
 
-/// A reference to the surface into which the screen is drawn.
-pub struct Surface(NonNull<ANativeWindow>);
-
-// SAFETY: windows are thread-safe and count their references
-unsafe impl Send for Surface {}
-
-impl Surface {
-    pub fn as_ptr(&self) -> *mut ANativeWindow {
-        self.0.as_ptr()
-    }
-}
-
-impl Clone for Surface {
-    fn clone(&self) -> Self {
-        // SAFETY: valid as long as `self`
-        unsafe { ffi::ANativeWindow_acquire(self.as_ptr()) };
-        Self(self.0)
-    }
-}
-
-impl Drop for Surface {
-    fn drop(&mut self) {
-        // SAFETY: this reference is ours
-        unsafe { ffi::ANativeWindow_release(self.as_ptr()) };
-    }
-}
-
-/// The surface of the newest encoder, until the app takes it.
-static SURFACE: Mutex<Option<Surface>> = Mutex::new(None);
-static OFFERED: Condvar = Condvar::new();
-
-fn offer(surface: Surface) {
-    *SURFACE.lock().unwrap_or_else(|e| e.into_inner()) = Some(surface);
-    OFFERED.notify_all();
-}
-
-/// Wait for an encoder that needs the screen; `None` if there is none within
-/// `timeout`. A new surface replaces the one before.
-pub fn next_surface(timeout: Duration) -> Option<Surface> {
-    let lock = SURFACE.lock().unwrap_or_else(|e| e.into_inner());
-    let waited = OFFERED.wait_timeout_while(lock, timeout, |s| s.is_none());
-    waited.unwrap_or_else(|e| e.into_inner()).0.take()
-}
-
-/// An encoder of the device.
-struct MediaCodec(NonNull<ffi::AMediaCodec>);
-
-// SAFETY: MediaCodec may be used from any thread
-unsafe impl Send for MediaCodec {}
-
-impl Drop for MediaCodec {
-    fn drop(&mut self) {
-        // SAFETY: ours, and not used any more
-        unsafe {
-            // Android 11 crashes in its software encoder without this; fails
-            // if it was not started
-            ffi::AMediaCodec_stop(self.0.as_ptr());
-            ffi::AMediaCodec_delete(self.0.as_ptr());
-        }
-    }
-}
-
-/// Settings for MediaCodec, by the names in `MediaFormat`.
-struct Format(NonNull<ffi::AMediaFormat>);
-
-impl Format {
-    fn new() -> Self {
-        // SAFETY: no arguments; fails only without memory
-        Self(NonNull::new(unsafe { ffi::AMediaFormat_new() }).expect("no memory"))
-    }
-
-    fn int(&self, name: &CStr, value: i32) {
-        // SAFETY: valid pointers; the name is copied
-        unsafe { ffi::AMediaFormat_setInt32(self.0.as_ptr(), name.as_ptr(), value) };
-    }
-}
-
-impl Drop for Format {
-    fn drop(&mut self) {
-        // SAFETY: ours
-        unsafe { ffi::AMediaFormat_delete(self.0.as_ptr()) };
-    }
-}
-
-fn check(status: ffi::media_status_t, what: &str) -> Result<()> {
-    ensure!(status == 0, "MediaCodec cannot {what} (error {status})");
-    Ok(())
-}
-
-fn mime(codec: Codec) -> &'static CStr {
-    match codec {
-        Codec::H264 => c"video/avc",
-        Codec::H265 => c"video/hevc",
-    }
-}
-
-fn format(cfg: &VideoConfig, codec: Codec) -> Format {
-    const SURFACE_INPUT: i32 = 0x7f00_0789;
-    let format = Format::new();
-    let interval = cfg.keyframe_interval.div_ceil(cfg.fps.max(1)).max(1);
-    let ints = [
-        (c"width", cfg.width as i32),
-        (c"height", cfg.height as i32),
-        (c"color-format", SURFACE_INPUT),
-        (c"bitrate", cfg.bitrate_kbps as i32 * 1000),
-        (c"bitrate-mode", 2), // constant
-        (c"frame-rate", cfg.fps as i32),
-        (c"i-frame-interval", interval as i32),
-        (c"max-bframes", 0),
-        (c"latency", 1),
-        (c"priority", 0),       // real time
-        (c"color-standard", 1), // BT.709
-        (c"color-range", 2),    // 16-235
-        (c"color-transfer", 3), // SDR
-    ];
-    for (name, value) in ints {
-        format.int(name, value);
-    }
-    let raw = format.0.as_ptr();
-    // SAFETY: valid pointers; the strings are copied
-    unsafe {
-        ffi::AMediaFormat_setString(raw, c"mime".as_ptr(), mime(codec).as_ptr());
-        // The screen may be faster
-        ffi::AMediaFormat_setFloat(raw, c"max-fps-to-encoder".as_ptr(), cfg.fps as f32);
-        // Microseconds; the last pictures before a pause would look bad
-        let period = 1_000_000 / i64::from(cfg.fps.max(1));
-        ffi::AMediaFormat_setInt64(raw, c"repeat-previous-frame-after".as_ptr(), period);
-    }
-    format
-}
-
-impl MediaCodec {
-    fn new(codec: Codec) -> Result<Self> {
-        // SAFETY: a C string
-        let raw = unsafe { ffi::AMediaCodec_createEncoderByType(mime(codec).as_ptr()) };
-        let name = codec.name();
-        Ok(Self(NonNull::new(raw).with_context(|| {
-            format!("this device has no {name} encoder")
-        })?))
-    }
-
-    /// Start to encode what is drawn into the surface.
-    fn start(&self, cfg: &VideoConfig, codec: Codec) -> Result<Surface> {
-        const ENCODE: u32 = 1;
-        let format = format(cfg, codec);
-        let raw = self.0.as_ptr();
-        let mut window = null_mut();
-        // SAFETY: valid pointers, called in the order that MediaCodec wants
-        unsafe {
-            let status =
-                ffi::AMediaCodec_configure(raw, format.0.as_ptr(), null_mut(), null_mut(), ENCODE);
-            check(status, "use these settings")?;
-            check(
-                ffi::AMediaCodec_createInputSurface(raw, &mut window),
-                "create a surface",
-            )?;
-            let surface = Surface(NonNull::new(window).context("no surface")?);
-            check(ffi::AMediaCodec_start(raw), "start")?;
-            Ok(surface)
-        }
-    }
-
-    fn request_keyframe(&self) -> Result<()> {
-        let format = Format::new();
-        format.int(c"request-sync", 0);
-        // SAFETY: valid pointers
-        let status = unsafe { ffi::AMediaCodec_setParameters(self.0.as_ptr(), format.0.as_ptr()) };
-        check(status, "make a keyframe")
-    }
-
-    /// Hand the next output to `take`, with its time and flags; `None` if
-    /// there is none within `timeout`.
-    fn output<T>(
-        &self,
-        timeout: Duration,
-        take: impl FnOnce(&[u8], Duration, u32) -> T,
-    ) -> Result<Option<T>> {
-        let raw = self.0.as_ptr();
-        let end = Instant::now() + timeout;
-        loop {
-            let left = end.saturating_duration_since(Instant::now()).as_micros() as i64;
-            let mut info = ffi::AMediaCodecBufferInfo::default();
-            // SAFETY: valid pointers
-            let index = unsafe { ffi::AMediaCodec_dequeueOutputBuffer(raw, &mut info, left) };
-            let index = match index {
-                0.. => index as usize,
-                ffi::TRY_AGAIN_LATER => return Ok(None),
-                ffi::OUTPUT_FORMAT_CHANGED | ffi::OUTPUT_BUFFERS_CHANGED => continue,
-                e => bail!("the encoder failed (error {e})"),
-            };
-            let mut size = 0;
-            // SAFETY: the buffer is ours until it is released, and `take`
-            // cannot keep it
-            let taken = unsafe {
-                let start = ffi::AMediaCodec_getOutputBuffer(raw, index, &mut size);
-                let (offset, len) = (info.offset.max(0) as usize, info.size.max(0) as usize);
-                let valid = !start.is_null() && offset.checked_add(len).is_some_and(|n| n <= size);
-                let time = Duration::from_micros(info.time.max(0) as u64);
-                let taken = valid.then(|| {
-                    let data = std::slice::from_raw_parts(start.add(offset), len);
-                    take(data, time, info.flags)
-                });
-                check(
-                    ffi::AMediaCodec_releaseOutputBuffer(raw, index, false),
-                    "take back a buffer",
-                )?;
-                taken
-            };
-            return Ok(Some(taken.context("invalid buffer of the encoder")?));
-        }
-    }
-}
-
 pub struct Attempt {
     pub codec: Codec,
     pub encoder: Encoder,
@@ -302,11 +98,8 @@ impl Capture {
 }
 
 pub fn open(cfg: &VideoConfig) -> Result<(Capture, Vec<Attempt>)> {
-    if cfg.source != VideoSource::Screen {
-        bail!("there is no test pattern on Android");
-    }
-    if cfg.part != Part::All || cfg.zoom != Zoom::Fit {
-        bail!("on Android only the whole screen can be sent, with black bars");
+    if cfg.part != Part::All {
+        bail!("Android asks what to capture: --monitor and --window do not work");
     }
     let attempts = cfg.candidates()?.into_iter().map(|(codec, encoder)| {
         let warning = format!("the {} encoder does not work", codec.name());
@@ -319,10 +112,101 @@ pub fn open(cfg: &VideoConfig) -> Result<(Capture, Vec<Attempt>)> {
     Ok((Capture(()), attempts.collect()))
 }
 
+/// Pictures for the encoder.
+enum Source {
+    Screen(Screen),
+    Test,
+}
+
+/// Everything of a running capture; lives on the capture thread.
+struct Session {
+    source: Source,
+    painter: Painter,
+    events: Arc<Events>,
+    zoom: Zoom,
+    size: (u32, u32),
+    period: Duration,
+}
+
+impl Session {
+    fn start(cfg: &VideoConfig, surface: Surface, events: Arc<Events>) -> Result<Self> {
+        let size = (cfg.width, cfg.height);
+        let painter = Painter::new(surface, size, cfg.source == VideoSource::Screen)?;
+        let source = match cfg.source {
+            VideoSource::Test => Source::Test,
+            VideoSource::Screen => {
+                let size = screen::surface_size(cfg.zoom, size);
+                Source::Screen(Screen::open(size, events.clone())?)
+            }
+        };
+        Ok(Self {
+            source,
+            painter,
+            events,
+            zoom: cfg.zoom,
+            size,
+            period: Duration::from_secs(1) / cfg.fps.max(1),
+        })
+    }
+
+    /// Draw the newest picture. Returns whether there was one.
+    fn draw(&mut self, time: Duration) -> Result<bool> {
+        match &mut self.source {
+            Source::Test => self.painter.draw_pattern(time)?,
+            Source::Screen(screen) => {
+                let Some(picture) = screen.picture()? else {
+                    return Ok(false);
+                };
+                let part = screen::part(self.zoom, self.size, screen::screen_size());
+                // SAFETY: the picture is valid until the next one
+                unsafe { self.painter.draw(picture, part, time)? };
+            }
+        }
+        Ok(true)
+    }
+
+    /// Capture until asked to stop.
+    fn run(&mut self) -> Result<()> {
+        let margin = match self.source {
+            Source::Test => Duration::ZERO,
+            Source::Screen(_) => self.period / 4,
+        };
+        let mut due = crate::clock::now();
+        let mut last = Duration::ZERO;
+        loop {
+            let time = match self.events.wait(due, margin) {
+                Woken::Stop => return Ok(()),
+                Woken::Picture(time) => {
+                    // In the long run this follows the screen, but not each
+                    // late picture
+                    due = (due * 7 + time) / 8;
+                    time
+                }
+                Woken::Due => due,
+            };
+            // Encoders want rising times
+            let time = time.max(last + Duration::from_millis(1));
+            if self.draw(time)? {
+                last = time;
+            }
+            due += self.period;
+            let now = crate::clock::now();
+            if now > due + self.period {
+                // fell behind, e.g. the network held us up
+                due = now;
+            }
+        }
+    }
+}
+
+/// A running capture with encoder.
 pub struct Video {
     codec: MediaCodec,
-    /// Kept as long as the encoder: the app draws into it.
-    _surface: Surface,
+    events: Arc<Events>,
+    /// The first error of the capture thread.
+    failed: Arc<Mutex<Option<Error>>>,
+    /// Closed when the capture thread ends.
+    running: Receiver<()>,
     pool: Pool,
     /// Never set: the caller itself holds the buffers.
     stop: AtomicBool,
@@ -332,22 +216,71 @@ pub struct Video {
     joined: Vec<u8>,
     /// The keyframe found by [`Self::fill_queues`].
     first: Option<Unit>,
+    /// Frames since the last keyframe or since asking for one.
+    frames: u32,
+    /// Frames from one keyframe to the next.
+    interval: u32,
+}
+
+/// Body of the capture thread; tells `ready` once it runs.
+fn capture(
+    cfg: &VideoConfig,
+    surface: Surface,
+    events: &Arc<Events>,
+    ready: &SyncSender<()>,
+) -> Result<()> {
+    // As urgent as Android's own threads for the display; works without, too
+    // SAFETY: plain values; 0: this thread
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -8) };
+    let mut session = Session::start(cfg, surface, events.clone())?;
+    let _ = ready.try_send(());
+    session.run()
 }
 
 impl Video {
     pub fn start(cfg: &VideoConfig, attempt: &Attempt) -> Result<Self> {
         let codec = MediaCodec::new(attempt.codec)?;
         let surface = codec.start(cfg, attempt.codec)?;
-        offer(surface.clone());
-        Ok(Self {
+        let events = Arc::new(Events::default());
+        let failed = Arc::new(Mutex::new(None));
+        let (ready, running) = sync_channel(1);
+        let thread = {
+            let (cfg, events, failed) = (cfg.clone(), events.clone(), failed.clone());
+            move || {
+                let result = capture(&cfg, surface, &events, &ready);
+                // Stopping makes it fail, too
+                if !events.stopped() {
+                    *failed.lock().unwrap_or_else(|e| e.into_inner()) = result.err();
+                }
+            }
+        };
+        std::thread::Builder::new()
+            .name("uxcast-capture".into())
+            .spawn(thread)?;
+        let video = Self {
             codec,
-            _surface: surface,
+            events,
+            failed,
+            running,
             pool: Pool::new(UNIT_BUFFERS, FRAME_BUFFER),
             stop: AtomicBool::new(false),
             config: Vec::with_capacity(1024),
             joined: Vec::with_capacity(FRAME_BUFFER),
             first: None,
-        })
+            frames: 0,
+            interval: cfg.keyframe_interval.max(1),
+        };
+        if video.running.recv_timeout(FIRST_FRAME_TIMEOUT).is_err() {
+            video.check()?;
+            bail!("the capture does not start");
+        }
+        Ok(video)
+    }
+
+    /// Fails if the capture thread did.
+    fn check(&self) -> Result<()> {
+        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        failed.take().map_or(Ok(()), Err)
     }
 
     pub fn next(&mut self, timeout: Duration) -> Result<Option<Unit>> {
@@ -383,8 +316,16 @@ impl Video {
             })?;
             match unit {
                 Some(None) => {}
-                Some(unit) => return Ok(unit),
-                None => return Ok(None),
+                Some(Some(unit)) => {
+                    self.frames = if unit.keyframe { 1 } else { self.frames + 1 };
+                    if self.frames > self.interval {
+                        // Not every encoder keeps to the interval
+                        self.codec.request_keyframe()?;
+                        self.frames = 0;
+                    }
+                    return Ok(Some(unit));
+                }
+                None => return self.check().map(|()| None),
             }
         }
     }
@@ -407,18 +348,62 @@ impl Video {
     }
 }
 
-pub struct Audio(());
+impl Drop for Video {
+    fn drop(&mut self) {
+        self.events.stop();
+        // The encoder last: Android 11 may crash in its software encoder if it
+        // still gets pictures. Never receives anything: this waits until the
+        // thread ends.
+        let ended = self.running.recv_timeout(STOP_TIMEOUT);
+        if ended == Err(RecvTimeoutError::Timeout) {
+            // The thread may be waiting for the encoder
+            self.codec.stop();
+            let _ = self.running.recv_timeout(STOP_TIMEOUT);
+        }
+    }
+}
 
-impl Audio {
-    pub fn start(_: &AudioConfig) -> Result<Self> {
-        bail!("UxCast cannot send sound from Android yet, use --no-audio")
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap_count::heap_operations;
+    use crate::media::{CodecChoice, VideoStream};
+
+    fn stream(codec: CodecChoice) -> VideoStream {
+        let cfg = VideoConfig {
+            source: VideoSource::Test,
+            codec,
+            width: 640,
+            height: 360,
+            ..Default::default()
+        };
+        VideoStream::start(&cfg).unwrap()
     }
 
-    pub fn next(&mut self, _: Duration) -> Result<Option<Unit>> {
-        Ok(None)
+    #[test]
+    fn test_pattern() {
+        let mut s = stream(CodecChoice::H264);
+        let mut frames = Vec::new();
+        while frames.len() < 90 {
+            let f = s.next(Duration::from_secs(2)).unwrap().expect("a frame");
+            frames.push((f.time, f.keyframe, f.codec_data.is_some()));
+        }
+        assert!(frames[0].1 && frames[0].2, "starts with a keyframe");
+        assert!(frames[1..].iter().any(|f| f.1), "more keyframes");
+        let span = frames[89].0 - frames[0].0;
+        assert!((2.8..3.2).contains(&span.as_secs_f64()), "{span:?}");
+        assert!(frames.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
-    pub fn output_delay(&mut self) -> Duration {
-        Duration::ZERO
+    #[test]
+    fn no_heap_operations_while_streaming() {
+        let mut s = stream(CodecChoice::H264);
+        let mut frames = |n| {
+            for _ in 0..n {
+                assert!(s.next(Duration::from_secs(2)).unwrap().is_some());
+            }
+        };
+        frames(70);
+        assert_eq!(heap_operations(|| frames(70)), 0);
     }
 }

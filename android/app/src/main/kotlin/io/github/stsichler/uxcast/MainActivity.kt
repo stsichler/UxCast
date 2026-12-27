@@ -17,19 +17,35 @@ import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
 import android.text.InputType
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 
 /** Asks for the receiver, starts and stops [CastService] and shows what it does. */
 class MainActivity : Activity() {
-    private lateinit var receiver: EditText
+    private lateinit var chooser: Spinner
+    private lateinit var address: EditText
+    private lateinit var zoom: Spinner
+    private lateinit var sound: Switch
     private lateinit var button: Button
     private lateinit var status: TextView
 
     private var service: Messenger? = null
     private var state = State("", running = false)
     private var dialog: AlertDialog? = null
+
+    private lateinit var receivers: Receivers
+
+    /** Names of the receivers that [chooser] offers, before the last item: an address. */
+    private var names = emptyList<String>()
+
+    /** What the user chose last: the name of a receiver, or null for an address. */
+    private var chosen: String? = null
 
     private val replies = Messenger(
         Handler(Looper.getMainLooper()) { message ->
@@ -59,10 +75,30 @@ class MainActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         setContentView(R.layout.main)
-        receiver = findViewById(R.id.receiver)
+        chooser = findViewById(R.id.receiver)
+        address = findViewById(R.id.address)
+        zoom = findViewById(R.id.zoom)
+        sound = findViewById(R.id.sound)
         button = findViewById(R.id.button)
         status = findViewById(R.id.status)
-        receiver.setText(getPreferences(MODE_PRIVATE).getString(RECEIVER, ""))
+        val settings = getPreferences(MODE_PRIVATE)
+        chosen = settings.getString(RECEIVER, null)
+        address.setText(settings.getString(ADDRESS, ""))
+        zoom.adapter = items(resources.getStringArray(R.array.zoom).asList())
+        zoom.setSelection(ZOOM_VALUES.indexOf(settings.getString(ZOOM, null)).coerceAtLeast(0))
+        sound.isChecked = settings.getBoolean(SOUND, true)
+        receivers = Receivers(this, ::showReceivers)
+        showReceivers()
+        chooser.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val byAddress = position == names.size
+                address.visibility = if (byAddress) View.VISIBLE else View.GONE
+                // The only choice is none
+                if (names.isNotEmpty()) chosen = names.getOrNull(position)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
         button.setOnClickListener { if (state.running) stop() else ask() }
         bind()
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -71,6 +107,32 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        receivers.start()
+    }
+
+    override fun onStop() {
+        receivers.stop()
+        super.onStop()
+    }
+
+    private fun items(texts: List<String>) =
+        ArrayAdapter(this, android.R.layout.simple_spinner_item, texts).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+
+    private fun showReceivers() {
+        val all = receivers.all
+        val texts = all.map { if (it.open) it.name else getString(R.string.not_open, it.name) }
+        names = all.map { it.name }
+        chooser.adapter = items(texts + getString(R.string.enter_address))
+        // An unknown one may still be found
+        val usable = names.indexOf(chosen).takeIf { it >= 0 }
+            ?: all.indexOfFirst { it.open }.takeIf { it >= 0 && chosen == null && address.text.isEmpty() }
+        chooser.setSelection(usable ?: names.size)
     }
 
     override fun onDestroy() {
@@ -84,13 +146,38 @@ class MainActivity : Activity() {
         bindService(Intent(this, CastService::class.java), connection, 0)
     }
 
+    /** What to cast to: a name, or an address. */
+    private fun receiver(): String =
+        names.getOrNull(chooser.selectedItemPosition) ?: address.text.toString().trim()
+
     private fun ask() {
-        val name = receiver.text.toString().trim()
-        if (name.isEmpty()) {
-            receiver.requestFocus()
+        if (receiver().isEmpty()) {
+            address.requestFocus()
             return
         }
-        getPreferences(MODE_PRIVATE).edit().putString(RECEIVER, name).apply()
+        getPreferences(MODE_PRIVATE).edit()
+            .putString(RECEIVER, names.getOrNull(chooser.selectedItemPosition))
+            .putString(ADDRESS, address.text.toString().trim())
+            .putString(ZOOM, ZOOM_VALUES[zoom.selectedItemPosition])
+            .putBoolean(SOUND, sound.isChecked)
+            .apply()
+        val permission = Manifest.permission.RECORD_AUDIO
+        if (sound.isChecked && checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(permission), REQUEST_SOUND)
+        } else {
+            askForScreen()
+        }
+    }
+
+    override fun onRequestPermissionsResult(request: Int, permissions: Array<String>, results: IntArray) {
+        // Empty if the question was interrupted
+        if (request != REQUEST_SOUND || results.isEmpty()) return
+        // Without the permission there is only no sound, and the switch shows it
+        sound.isChecked = results[0] == PackageManager.PERMISSION_GRANTED
+        askForScreen()
+    }
+
+    private fun askForScreen() {
         val manager = getSystemService(MediaProjectionManager::class.java)
         @Suppress("DEPRECATION") // the successor needs a library
         startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE)
@@ -103,9 +190,14 @@ class MainActivity : Activity() {
             show(State(getString(R.string.not_allowed), running = false))
             return
         }
-        val name = receiver.text.toString().trim()
-        show(State(getString(R.string.connecting, name), running = true))
-        CastService.start(this, name, data)
+        show(State(getString(R.string.connecting, receiver()), running = true))
+        val intent = Intent(this, CastService::class.java)
+            .putExtra(CastService.EXTRA_RECEIVER, receiver())
+            .putExtra(CastService.EXTRA_SERVICES, receivers.toJson())
+            .putExtra(CastService.EXTRA_ZOOM, ZOOM_VALUES[zoom.selectedItemPosition])
+            .putExtra(CastService.EXTRA_SOUND, sound.isChecked)
+            .putExtra(CastService.EXTRA_PERMISSION, data)
+        startForegroundService(intent)
     }
 
     private fun stop() {
@@ -116,7 +208,7 @@ class MainActivity : Activity() {
         val asked = state.question
         state = new
         status.text = new.text
-        receiver.isEnabled = !new.running
+        for (view in listOf(chooser, address, zoom, sound)) view.isEnabled = !new.running
         button.setText(if (new.running) R.string.stop else R.string.start)
         if (new.question == asked && dialog?.isShowing == true) return
         dialog?.dismiss()
@@ -124,7 +216,7 @@ class MainActivity : Activity() {
             State.Question.NONE -> null
             State.Question.TRUST -> AlertDialog.Builder(this)
                 .setTitle(R.string.trust_title)
-                .setMessage(getString(R.string.trust, new.receiver, new.key.chunked(4).joinToString(" ")))
+                .setMessage(getString(R.string.trust, new.receiver, lines(new.key)))
                 .setPositiveButton(R.string.yes) { _, _ -> answer("yes") }
                 .setNegativeButton(R.string.no) { _, _ -> stop() }
                 .setCancelable(false)
@@ -142,6 +234,9 @@ class MainActivity : Activity() {
         }
     }
 
+    /** A key in lines of eight bytes each. */
+    private fun lines(key: String) = key.split(":").chunked(8).joinToString("\n") { it.joinToString(":") }
+
     private fun answer(text: String) {
         val message = Message.obtain(null, CastService.MESSAGE_ANSWER)
         message.data = Bundle().apply { putString(CastService.EXTRA_ANSWER, text) }
@@ -158,6 +253,13 @@ class MainActivity : Activity() {
 
     private companion object {
         const val RECEIVER = "receiver"
+        const val ADDRESS = "address"
+        const val ZOOM = "zoom"
+        const val SOUND = "sound"
         const val REQUEST_CAPTURE = 1
+        const val REQUEST_SOUND = 2
+
+        /** For `--zoom`, in the order of the texts. */
+        val ZOOM_VALUES = listOf("fit", "fill", "stretch")
     }
 }
