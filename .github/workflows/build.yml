@@ -102,6 +102,8 @@ jobs:
           sudo chown -R "$USER" target
           packaging/linux/flatpak.sh target/{release/uxcast,gui/slint/release/uxcast-gui} licenses target/packages
           flatpak install --user -y --noninteractive --bundle target/packages/*.flatpak
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          flatpak list --user --columns=application,version | grep -P "^io.github.stsichler.UxCast\t\Q$version\E$"
           flatpak run --user --command=uxcast io.github.stsichler.UxCast capture -t 2 --video test --audio test
       - uses: actions/upload-artifact@v7
         with:

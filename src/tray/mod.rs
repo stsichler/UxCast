@@ -12,8 +12,8 @@ pub use windows::{hide, show};
 /// Width, height, ARGB pixels (big endian).
 type Pixmap = (i32, i32, Vec<u8>);
 
-/// The logo reduced to what can be seen in a panel: a screen and an arrow,
-/// white on orange. The same as `data/uxcast-small.svg`.
+/// The logo reduced to what can be seen in a panel: a screen with an arrow in it,
+/// white on orange. The same as `data/uxcast-tray.svg`.
 fn icon(size: i32) -> Pixmap {
     const SAMPLES: i32 = 4;
     // Coordinates on a 24x24 grid
@@ -25,16 +25,14 @@ fn icon(size: i32) -> Pixmap {
     let pixel = 24.0 / size as f32;
     // Edges of the screen on whole pixels, so that they are sharp
     let whole = |v: f32| (v / pixel).round().max(1.0) * pixel;
-    let [l, t, r, b] = [2.0, 4.0, 20.0, 17.5].map(whole);
+    let [l, t, r, b] = [2.0, 4.0, 22.0, 20.0].map(whole);
     let line = whole(2.0);
     let arrow = arrow();
     let background = |x, y| f32::from(rounded(x, y, [0.0, 0.0, 24.0, 24.0], 5.4));
     let symbol = |x: f32, y: f32| {
         let screen = rounded(x, y, [l, t, r, b], 2.8)
             && !rounded(x, y, [l + line, t + line, r - line, b - line], 0.8);
-        let distance = distance(&arrow, x, y);
-        // With a gap around the arrow
-        f32::from(distance <= 0.25 || screen && distance > 1.5)
+        f32::from(screen || distance(&arrow, x, y) <= 0.25)
     };
     let mut pixels = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
@@ -74,10 +72,10 @@ fn orange(x: f32, y: f32) -> [f32; 3] {
 
 /// Corners of the arrow, its curves as short lines.
 fn arrow() -> Vec<(f32, f32)> {
-    let mut points = vec![(18.2, 12.2), (22.2, 16.0), (18.2, 19.8)];
+    let mut points = vec![(13.1, 7.5), (17.1, 11.3), (13.1, 15.1)];
     let curves = [
-        [(18.2, 17.6), (15.2, 17.6), (13.3, 18.6), (12.0, 21.2)],
-        [(12.0, 21.2), (12.0, 16.8), (14.2, 14.4), (18.2, 14.4)],
+        [(13.1, 12.9), (10.1, 12.9), (8.2, 13.9), (6.9, 16.5)],
+        [(6.9, 16.5), (6.9, 12.1), (9.1, 9.7), (13.1, 9.7)],
     ];
     for [a, b, c, d] in curves {
         points.extend((0..=8).map(|i| {
@@ -120,8 +118,8 @@ mod tests {
         let at = |x: usize, y: usize| &pixels[(y * 24 + x) * 4..][..4];
         assert_eq!(at(0, 0)[0], 0);
         assert_eq!(at(3, 10), [255; 4], "screen");
-        assert_eq!(at(19, 16), [255; 4], "arrow");
-        let [a, r, g, b] = at(8, 10) else {
+        assert_eq!(at(13, 11), [255; 4], "arrow");
+        let [a, r, g, b] = at(5, 8) else {
             unreachable!()
         };
         assert!(*a == 255 && *r > 250 && (100..200).contains(g) && *b < 20);
