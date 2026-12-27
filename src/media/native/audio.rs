@@ -37,8 +37,6 @@ const RETRY: Duration = Duration::from_secs(1);
 pub struct Audio {
     source: Source,
     pool: Pool,
-    /// Never set: the caller itself holds the buffers.
-    stop: AtomicBool,
 }
 
 enum Source {
@@ -56,14 +54,13 @@ impl Audio {
         Ok(Self {
             source,
             pool: Pool::new(BUFFERS, BUFFER),
-            stop: AtomicBool::new(false),
         })
     }
 
     /// Next piece of sound, or `None` after `timeout`.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<Unit>> {
-        let (pool, stop) = (&self.pool, &self.stop);
-        let unit = |data: &[u8], time| pool.unit(data, time, false, stop);
+        let pool = &self.pool;
+        let unit = |data: &[u8], time| pool.unit(data, time, false, None);
         match &mut self.source {
             Source::System(system) => system.0.next(timeout, unit),
             Source::Test(tone) => Ok(tone.next(timeout, unit)),

@@ -369,7 +369,7 @@ impl Output {
         let pool = &self.pool;
         let unit = self
             .outlet
-            .next(|data, t, key| pool.unit(data, from_mf_time(t), key, &shared.stop))?;
+            .next(|data, t, key| pool.unit(data, from_mf_time(t), key, Some(&shared.stop)))?;
         let Some(unit) = unit else {
             return Ok(Some(false));
         };

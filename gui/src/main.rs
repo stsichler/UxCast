@@ -9,6 +9,7 @@
 mod choices;
 mod cli;
 mod i18n;
+mod search;
 mod settings;
 mod share;
 

@@ -6,11 +6,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use futures_channel::oneshot;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
 
-use crate::choices::{Choice, choices};
-use crate::cli::{self, Receiver};
+use crate::choices::{Choice, cast_args, choices, place};
+use crate::cli;
 use crate::i18n::tr;
+use crate::search::{Found, PAUSE, Presence, explain};
 use crate::settings::{self, Setting, Settings};
 use crate::share::{Question, Running, View, share};
 
@@ -19,10 +21,6 @@ slint::slint! {
     export { MainWindow, Texts } from "src/slint/window.slint";
 }
 
-/// Pause between two searches for receivers.
-const PAUSE: Duration = Duration::from_secs(2);
-/// A receiver goes from the list if this many searches in a row miss it.
-const MISSES: u32 = 2;
 /// How long a message stays that goes away by itself.
 const MESSAGE: Duration = Duration::from_secs(5);
 
@@ -32,8 +30,8 @@ type Answer = (bool, SharedString);
 struct Ui {
     window: MainWindow,
     choices: RefCell<Vec<Choice>>,
-    /// With the number of searches that missed them.
-    found: RefCell<Vec<(Receiver, u32)>>,
+    found: RefCell<Found>,
+    presence: Presence,
     running: Running,
     /// Gets the answer to the dialog that is open.
     answer: Cell<Option<oneshot::Sender<Answer>>>,
@@ -51,6 +49,7 @@ pub fn run() -> ExitCode {
             window,
             choices: RefCell::default(),
             found: RefCell::default(),
+            presence: Presence::default(),
             running: Running::default(),
             answer: Cell::default(),
             message: Timer::default(),
@@ -170,15 +169,25 @@ impl Ui {
                 }
             }
         });
+        let ui = Rc::downgrade(self);
+        self.window.window().on_winit_window_event(move |_, event| {
+            if let (WindowEvent::Focused(here), Some(ui)) = (event, ui.upgrade()) {
+                ui.presence.set(*here);
+                ui.window.set_searching(*here);
+            }
+            EventResult::Propagate
+        });
         let ui = Rc::clone(self);
         spawn(async move { ui.search().await });
     }
 
-    /// Keep both lists up to date.
-    async fn search(&self) {
+    /// Keep both lists up to date while the user is at the window.
+    async fn search(self: &Rc<Self>) {
         loop {
+            self.presence.wait().await;
             if !self.window.get_sharing() {
-                self.update_sources().await;
+                let ui = Rc::clone(self);
+                spawn(async move { ui.update_sources().await });
                 let result = cli::receivers().await;
                 self.show_receivers(result);
             }
@@ -187,14 +196,11 @@ impl Ui {
     }
 
     async fn update_sources(&self) {
-        // Without a list the whole screen remains
-        let new = choices(&cli::sources().await.unwrap_or_default());
+        let new = choices(&cli::sources().await);
         if *self.choices.borrow() == new {
             return;
         }
-        let chosen = self.chosen();
-        let same = |c: &Choice| chosen.as_ref().is_some_and(|old| old.args == c.args);
-        let place = new.iter().position(same).unwrap_or(0);
+        let place = place(&new, self.chosen().as_ref());
         self.window
             .set_sources(model(new.iter().map(|c| c.label.as_str().into())));
         self.window.set_source(place as i32);
@@ -206,76 +212,39 @@ impl Ui {
         self.choices.borrow().get(place).cloned()
     }
 
-    fn chosen_receiver(&self) -> Option<Receiver> {
-        let name = self.window.get_receiver();
-        let found = self.found.borrow();
-        let chosen = found.iter().find(|(r, _)| r.name == name.as_str());
-        chosen.map(|(r, _)| r.clone())
+    fn chosen_receiver(&self) -> Option<SharedString> {
+        Some(self.window.get_receiver()).filter(|name| !name.is_empty())
     }
 
-    fn show_receivers(&self, result: Result<Vec<Receiver>, String>) {
-        let now = match result {
-            Ok(now) => {
-                self.window.set_none_title(tr("No receivers found").into());
-                self.window
-                    .set_none_text(tr("Is UxPlay running, with -open?").into());
-                now
-            }
-            Err(e) => {
-                self.window
-                    .set_none_title(tr("Cannot search for receivers").into());
-                self.window.set_none_text(e.into());
-                Vec::new()
-            }
-        };
-        let chosen = self.chosen_receiver();
+    fn show_receivers(&self, result: Result<Vec<String>, String>) {
+        let (now, title, text) = explain(result);
+        self.window.set_none_title(title.into());
+        self.window.set_none_text(text.into());
         let mut found = self.found.borrow_mut();
-        let before: Vec<_> = found.iter().map(|(r, _)| r.clone()).collect();
-        found.retain_mut(|(receiver, missed)| {
-            *missed = if now.contains(receiver) {
-                0
-            } else {
-                *missed + 1
-            };
-            *missed < MISSES
-        });
-        for receiver in now {
-            if !found.iter().any(|(r, _)| *r == receiver) {
-                found.push((receiver, 0));
-            }
-        }
-        if found.iter().map(|(r, _)| r).eq(&before) {
+        if found.update(now).none() {
             return;
         }
-        let chosen = match (&found[..], chosen) {
-            ([(only, _)], None) => Some(only.clone()),
-            (all, Some(chosen)) if all.iter().any(|(r, _)| *r == chosen) => Some(chosen),
-            _ => None,
+        let chosen = self.chosen_receiver();
+        let chosen = found.choose(chosen.as_deref());
+        let entry = |name: &str| Entry {
+            name: name.into(),
+            chosen: chosen == Some(name),
         };
-        let entry = |(r, _): &(Receiver, u32)| Entry {
-            name: r.name.as_str().into(),
-            chosen: chosen.as_ref() == Some(r),
-        };
-        self.window.set_receivers(model(found.iter().map(entry)));
-        let name = chosen.as_ref().map_or("", |r| &r.name);
-        self.window.set_receiver(name.into());
+        self.window.set_receivers(model(found.names().map(entry)));
+        self.window.set_receiver(chosen.unwrap_or_default().into());
     }
 
     async fn share(&self) {
         let Some(receiver) = self.chosen_receiver() else {
             return;
         };
-        let mut args = self.chosen().map(|c| c.args).unwrap_or_default();
-        if !self.window.get_sound() {
-            args.push("--no-audio".into());
-        }
-        args.extend(self.settings.borrow().args());
-        share(self, &self.running, &receiver.name, &args).await;
+        let sound = self.window.get_sound();
+        let args = cast_args(self.chosen().as_ref(), sound, &self.settings.borrow());
+        share(self, &self.running, &receiver, &args).await;
     }
 
     async fn open_settings(&self) {
-        // Without a list there is only the automatic choice
-        let encoders = cli::encoders().await.unwrap_or_default();
+        let encoders = cli::encoders().await;
         let (mut rows, mut offered) = (Vec::new(), Vec::new());
         for setting in Setting::ALL {
             let (choices, place) = self.settings.borrow().choices(setting, &encoders);

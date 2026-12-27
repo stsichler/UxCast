@@ -30,7 +30,7 @@ gtk = { package = "gtk4", version = "0.10", features = ["v4_12"], optional = tru
 slint = { version = "~1.19", default-features = false, features = ["accessibility", "backend-winit", "compat-1-18", "renderer-software", "std", "unstable-winit-030"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-slint = { version = "1.19", default-features = false, features = ["accessibility", "backend-winit", "compat-1-18", "renderer-software", "std"] }
+slint = { version = "~1.19", default-features = false, features = ["accessibility", "backend-winit", "compat-1-18", "renderer-software", "std", "unstable-winit-030"] }
 windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 
 # Packages, see packaging/linux/build-gui.sh: one with Slint, one with GTK. Both
@@ -48,7 +48,7 @@ The GUI of UxCast, to choose what to mirror (desktop, monitor or window) to whic
 UxPlay receiver. The program uxcast does the rest.
 This one is made with Slint, and needs few libraries."""
 # Slint loads these libraries when it starts, so $auto does not find them
-depends = """$auto, uxcast (>= 0.2), libwayland-client0, libx11-6, libx11-xcb1, \
+depends = """$auto, uxcast (>= 0.2.1), libwayland-client0, libx11-6, libx11-xcb1, \
 libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"""
 license-file = ["../LICENSE", "0"]
 assets = [
@@ -67,7 +67,7 @@ extended-description = """\
 The GUI of UxCast, to choose what to mirror (desktop, monitor or window) to which
 UxPlay receiver. The program uxcast does the rest.
 This one is made with GTK 4 and libadwaita, and looks like GNOME."""
-depends = "$auto, uxcast (>= 0.2)"
+depends = "$auto, uxcast (>= 0.2.1)"
 
 [package.metadata.generate-rpm]
 name = "uxcast-gui-slint"
@@ -84,7 +84,7 @@ assets = [
 ]
 
 [package.metadata.generate-rpm.requires]
-uxcast = ">= 0.2"
+uxcast = ">= 0.2.1"
 # Loaded when it starts, so not found automatically
 "libX11-xcb.so.1()(64bit)" = "*"
 "libX11.so.6()(64bit)" = "*"
@@ -107,7 +107,7 @@ summary = "Choose what to mirror to which UxPlay receiver (GTK)"
 license = "GPL-3.0-or-later"
 
 [package.metadata.generate-rpm.variants.gtk.requires]
-uxcast = ">= 0.2"
+uxcast = ">= 0.2.1"
 
 [package.metadata.generate-rpm.variants.gtk.conflicts]
 uxcast-gui-slint = "*"
