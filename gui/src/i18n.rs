@@ -177,6 +177,7 @@ mod tests {
         let sources = [
             include_str!("choices.rs"),
             include_str!("cli.rs"),
+            include_str!("search.rs"),
             include_str!("settings.rs"),
             include_str!("share.rs"),
             include_str!("gtk/dialogs.rs"),

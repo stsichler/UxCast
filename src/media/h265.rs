@@ -1,12 +1,17 @@
-//! H.265 sequence parameter set: describe the colours if the encoder does
-//! not. Receivers have to guess otherwise.
+//! H.265 sequence parameter set: read its start, and describe the colours if
+//! the encoder does not. Receivers have to guess otherwise.
 
-use anyhow::{Context, Result, bail};
+#[cfg(any(test, not(gst)))]
+use anyhow::Context;
+use anyhow::{Result, bail};
 
-use super::h264::{BitWriter, Bits, end, escape, unescape};
+use super::h264::Bits;
+#[cfg(any(test, not(gst)))]
+use super::h264::{BitWriter, end, escape, unescape};
 
 /// The SPS NAL unit with the colours described as BT.709, 16-235; `None` if
 /// it describes colours already.
+#[cfg(any(test, not(gst)))]
 pub fn describe_colours(nal: &[u8]) -> Result<Option<Vec<u8>>> {
     let rbsp = unescape(nal.get(2..).context("empty SPS")?);
     let mut r = Bits {
@@ -46,16 +51,28 @@ pub fn describe_colours(nal: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(Some(out))
 }
 
-/// Go from the start of the SPS to `vui_parameters_present_flag`.
-fn skip_to_vui(r: &mut Bits) -> Result<()> {
+/// What the `hvcC` record repeats from the SPS.
+pub struct Head {
+    /// `sps_temporal_id_nesting_flag`
+    pub nesting: u8,
+    /// `chroma_format_idc`
+    pub chroma: u8,
+    /// Bits per sample above 8.
+    pub luma_depth: u8,
+    pub chroma_depth: u8,
+}
+
+/// Read the start of the SPS.
+pub fn head(r: &mut Bits) -> Result<Head> {
     r.u(4)?; // sps_video_parameter_set_id
     if r.u(3)? > 0 {
         bail!("H.265 stream with temporal layers");
     }
-    r.u(1)?; // sps_temporal_id_nesting_flag
+    let nesting = r.u(1)? as u8;
     r.pos += 12 * 8; // profile, tier and level
     r.ue()?; // sps_seq_parameter_set_id
-    if r.ue()? == 3 {
+    let chroma = r.ue()? as u8;
+    if chroma == 3 {
         r.u(1)?; // separate_colour_plane_flag
     }
     r.ue()?; // pic_width_in_luma_samples
@@ -65,8 +82,18 @@ fn skip_to_vui(r: &mut Bits) -> Result<()> {
             r.ue()?; // conformance window offsets
         }
     }
-    r.ue()?; // bit_depth_luma_minus8
-    r.ue()?; // bit_depth_chroma_minus8
+    Ok(Head {
+        nesting,
+        chroma,
+        luma_depth: r.ue()? as u8,
+        chroma_depth: r.ue()? as u8,
+    })
+}
+
+/// Go from the start of the SPS to `vui_parameters_present_flag`.
+#[cfg(any(test, not(gst)))]
+fn skip_to_vui(r: &mut Bits) -> Result<()> {
+    head(r)?;
     let poc_bits = r.ue()? as u32 + 4;
     r.u(1)?; // sps_sub_layer_ordering_info_present_flag
     // one layer: buffering, reordering, latency; then the smallest and the
@@ -107,10 +134,7 @@ mod tests {
     use super::*;
 
     fn hex(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
+        crate::hex::decode(s).unwrap()
     }
 
     /// Intel's encoder of Media Foundation: the VUI states only the range.

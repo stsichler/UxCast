@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Error, Result, anyhow, bail};
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::core::Interface;
 
@@ -28,6 +27,7 @@ use crate::media::frames::{Pool, Unit};
 use crate::media::monitors::Target;
 use crate::media::screen_clock::{self, ScreenClock};
 use crate::media::video::{FIRST_FRAME_TIMEOUT, VideoConfig, VideoSource};
+use crate::sync::lock;
 
 /// Encoded frames that can wait for the network.
 const ENCODED_QUEUE: u64 = 8;
@@ -125,37 +125,37 @@ struct Shared {
 
 impl Shared {
     fn fail(&self, e: Error) {
-        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut failed = lock(&self.failed);
         if failed.is_none() && !self.stop.load(Relaxed) {
             *failed = Some(e);
         }
     }
 
     fn take_error(&self) -> Option<Error> {
-        self.failed.lock().unwrap_or_else(|e| e.into_inner()).take()
+        lock(&self.failed).take()
     }
 
     /// The encoder asks for a frame.
     fn ask(&self) {
-        *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        *lock(&self.wanted) += 1;
         self.asked.notify_one();
     }
 
     /// Wait until the encoder asks for a frame, at most for `limit`. Returns
     /// whether it did.
     fn asked_within(&self, limit: Duration) -> bool {
-        let wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        let wanted = lock(&self.wanted);
         let result = self.asked.wait_timeout_while(wanted, limit, |w| *w == 0);
         *result.unwrap_or_else(|e| e.into_inner()).0 > 0
     }
 
     /// The encoder gets a frame that it asked for.
     fn answer(&self) {
-        *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        *lock(&self.wanted) -= 1;
     }
 
     fn overrun(&self) {
-        if let Some(tx) = &*self.overruns.lock().unwrap_or_else(|e| e.into_inner()) {
+        if let Some(tx) = &*lock(&self.overruns) {
             let _ = tx.try_send(());
         }
     }
@@ -265,11 +265,7 @@ impl Video {
     /// use stays the same from now on. Starts over with a new keyframe.
     pub fn fill_queues(&mut self) -> Result<()> {
         let (tx, overruns) = sync_channel(DROPPED_FRAMES as usize);
-        *self
-            .shared
-            .overruns
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        *lock(&self.shared.overruns) = Some(tx);
         let end = Instant::now() + FILL_TIMEOUT;
         for _ in 0..DROPPED_FRAMES {
             let left = end.saturating_duration_since(Instant::now());
@@ -277,12 +273,9 @@ impl Video {
                 break;
             }
         }
-        *self
-            .shared
-            .overruns
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        *lock(&self.shared.overruns) = None;
         while self.next(Duration::ZERO)?.is_some() {}
+        let shared = self.shared.clone();
         let mut next = || {
             let unit = self.next(FIRST_FRAME_TIMEOUT)?;
             unit.context("no video frame within 5 s")
@@ -292,11 +285,7 @@ impl Video {
         while next()?.time < drained {}
         // A keyframe captured after asking for it is ours
         let asked = crate::clock::now();
-        self.shared.keyframe.store(true, Relaxed);
-        let mut next = || {
-            let unit = self.next(FIRST_FRAME_TIMEOUT)?;
-            unit.context("no video frame within 5 s")
-        };
+        shared.keyframe.store(true, Relaxed);
         let until = Instant::now() + FILL_TIMEOUT;
         loop {
             let unit = next()?;
@@ -380,7 +369,7 @@ impl Output {
         let pool = &self.pool;
         let unit = self
             .outlet
-            .next(|data, t, key| pool.unit(data, from_mf_time(t), key, &shared.stop))?;
+            .next(|data, t, key| pool.unit(data, from_mf_time(t), key, Some(&shared.stop)))?;
         let Some(unit) = unit else {
             return Ok(Some(false));
         };
@@ -461,20 +450,8 @@ impl Session {
             None
         } else {
             let (format, height) = scaler.output_format(cfg.height);
-            let mut desc = D3D11_TEXTURE2D_DESC {
-                Width: cfg.width,
-                Height: height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: format,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-                ..Default::default()
-            };
+            let mut desc =
+                screen::texture_desc((cfg.width, height), format, D3D11_BIND_RENDER_TARGET);
             let frame = device.texture(&desc)?;
             desc.Usage = D3D11_USAGE_STAGING;
             desc.BindFlags = 0;
@@ -750,7 +727,7 @@ mod tests {
     /// One test at a time: graphics cards allow only a few encoding sessions.
     fn alone() -> MutexGuard<'static, ()> {
         static ENCODERS: Mutex<()> = Mutex::new(());
-        ENCODERS.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&ENCODERS)
     }
 
     fn start(encoder: Encoder, codec: Codec) -> Option<VideoStream> {

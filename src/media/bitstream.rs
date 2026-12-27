@@ -9,8 +9,8 @@ use std::io::Write;
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 
-use super::h264;
 use super::video::VideoFrame;
+use super::{h264, h265};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Codec {
@@ -113,7 +113,7 @@ fn fix_sps(codec: Codec, sps: &[u8]) -> Result<Option<Vec<u8>>> {
         let sps = fixed.as_deref().unwrap_or(sps);
         let described = match codec {
             Codec::H264 => h264::describe_colours(sps),
-            Codec::H265 => super::h265::describe_colours(sps),
+            Codec::H265 => h265::describe_colours(sps),
         };
         if let Ok(Some(described)) = described {
             return Ok(Some(described));
@@ -243,29 +243,16 @@ pub fn codec_data(codec: Codec, sets: &[u8]) -> Result<Vec<u8>> {
             let rbsp = h264::unescape(sps.get(2..).context("empty SPS")?);
             let mut r = h264::Bits {
                 data: &rbsp,
-                pos: 4, // sps_video_parameter_set_id
+                pos: 0,
             };
-            let sub_layers = r.u(3)? as u8; // sps_max_sub_layers_minus1
-            let nesting = r.u(1)? as u8; // sps_temporal_id_nesting_flag
-            if sub_layers > 0 {
-                bail!("H.265 stream with temporal layers");
-            }
-            r.pos += 12 * 8; // profile, tier and level: copied below
-            r.ue()?; // sps_seq_parameter_set_id
-            let chroma = r.ue()? as u8;
-            if chroma == 3 {
-                r.u(1)?; // separate_colour_plane_flag
-            }
-            r.ue()?; // pic_width_in_luma_samples
-            r.ue()?; // pic_height_in_luma_samples
-            if r.u(1)? == 1 {
-                for _ in 0..4 {
-                    r.ue()?; // conformance window offsets
-                }
-            }
-            let (luma_depth, chroma_depth) = (r.ue()? as u8, r.ue()? as u8);
+            let h265::Head {
+                nesting,
+                chroma,
+                luma_depth,
+                chroma_depth,
+            } = h265::head(&mut r)?;
             let mut out = vec![1];
-            out.extend_from_slice(&rbsp[1..13]);
+            out.extend_from_slice(&rbsp[1..13]); // profile, tier and level
             // segmentation, parallelism: unknown
             out.extend([0xf0, 0, 0xfc]);
             out.extend([0xfc | chroma, 0xf8 | luma_depth, 0xf8 | chroma_depth]);
@@ -446,16 +433,8 @@ pub mod tests {
     /// SPS with `pic_struct_present_flag` set (see `h264` tests) and the
     /// same SPS fixed.
     fn sps_pair() -> (Vec<u8>, Vec<u8>) {
-        let sps: Vec<u8> = (0..64)
-            .step_by(2)
-            .map(|i| {
-                u8::from_str_radix(
-                    &"27640028ac72201e0089f97ff0001000110000030001000003003c9da08042e0"[i..i + 2],
-                    16,
-                )
-                .unwrap()
-            })
-            .collect();
+        let sps = "27640028ac72201e0089f97ff0001000110000030001000003003c9da08042e0";
+        let sps = crate::hex::decode(sps).unwrap();
         let fixed = fix_sps(Codec::H264, &sps).unwrap().unwrap();
         (sps, fixed)
     }
@@ -498,10 +477,7 @@ pub mod tests {
         40303e196cb2e94842322ffc602d418181810000030001000003001e0822000100094401c093318300cc90";
 
     pub fn hvcc() -> Vec<u8> {
-        (0..HVCC.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&HVCC[i..i + 2], 16).unwrap())
-            .collect()
+        crate::hex::decode(HVCC).unwrap()
     }
 
     #[test]

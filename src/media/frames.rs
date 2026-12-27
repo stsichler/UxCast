@@ -51,18 +51,18 @@ impl Pool {
     }
 
     /// A unit with a copy of `data`; waits for a free buffer. `None` once
-    /// `stop` is set.
+    /// `stop` is set, if there is one.
     pub fn unit(
         &self,
         data: &[u8],
         time: Duration,
         keyframe: bool,
-        stop: &AtomicBool,
+        stop: Option<&AtomicBool>,
     ) -> Option<Unit> {
         let mut buffer = loop {
             match self.free.recv_timeout(STOP_CHECK) {
                 Ok(buffer) => break buffer,
-                Err(_) if stop.load(Relaxed) => return None,
+                Err(_) if stop.is_some_and(|s| s.load(Relaxed)) => return None,
                 Err(_) => {}
             }
         };

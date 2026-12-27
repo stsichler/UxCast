@@ -22,10 +22,11 @@ use aes::Aes128;
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use anyhow::{Context, Result};
 
-use super::random;
+use super::{random, udp_socket};
 use crate::clock;
 use crate::media::AudioFrame;
 use crate::media::alac;
+use crate::sync::lock;
 
 const SYNC_INTERVAL: Duration = Duration::from_secs(1);
 const HEADER: usize = 12;
@@ -78,8 +79,18 @@ impl Padding {
 
 /// Packets kept for resends (~4 s of audio).
 const HISTORY: usize = 512;
-/// Sent packets by sequence number, oldest first; never grows.
+/// Sent packets with their sequence numbers, which follow each other, oldest
+/// first; never grows.
 type History = Mutex<VecDeque<(u16, Packet)>>;
+
+/// A copy of the packet with this number: sending must not wait while it is
+/// sent again.
+fn kept(history: &History, number: u16) -> Option<Packet> {
+    let history = lock(history);
+    let (oldest, _) = history.front()?;
+    let (_, packet) = history.get(usize::from(number.wrapping_sub(*oldest)))?;
+    Some(*packet)
+}
 
 pub struct AudioSender {
     data: UdpSocket,
@@ -110,13 +121,7 @@ impl AudioSender {
         key: &[u8; 16],
         iv: &[u8; 16],
     ) -> Result<Self> {
-        let any: SocketAddr = if data_addr.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        }
-        .parse()?;
-        let data = UdpSocket::bind(any).context("cannot open audio data socket")?;
+        let data = udp_socket(data_addr.ip()).context("cannot open audio data socket")?;
         data.connect(data_addr)?;
         control.connect(control_addr)?;
         control.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -189,7 +194,7 @@ impl AudioSender {
             .send(packet.bytes())
             .context("cannot send audio packet")?;
         self.bytes += packet.len as u64;
-        let mut h = self.history.lock().unwrap();
+        let mut h = lock(&self.history);
         if h.len() == HISTORY {
             h.pop_front();
         }
@@ -245,20 +250,17 @@ fn serve_resends(sock: &UdpSocket, history: &History, stop: &AtomicBool, resent:
         let Some((first, count)) = resend_request(&buf[..n]) else {
             continue;
         };
-        let h = history.lock().unwrap();
-        for i in 0..count {
-            let want = first.wrapping_add(i);
-            if let Some((_, packet)) = h.iter().find(|(s, _)| *s == want) {
-                let packet = packet.bytes();
-                let mut reply = [0; 4 + HEADER + alac::MAX_FRAME_BYTES];
-                let reply = &mut reply[..4 + packet.len()];
-                reply[..2].copy_from_slice(&[0x80, 0xd6]);
-                reply[2..4].copy_from_slice(&seq.to_be_bytes());
-                reply[4..].copy_from_slice(packet);
-                seq = seq.wrapping_add(1);
-                if sock.send(reply).is_ok() {
-                    resent.fetch_add(1, Ordering::Relaxed);
-                }
+        let numbers = (0..count).map(|i| first.wrapping_add(i));
+        for packet in numbers.filter_map(|n| kept(history, n)) {
+            let packet = packet.bytes();
+            let mut reply = [0; 4 + HEADER + alac::MAX_FRAME_BYTES];
+            let reply = &mut reply[..4 + packet.len()];
+            reply[..2].copy_from_slice(&[0x80, 0xd6]);
+            reply[2..4].copy_from_slice(&seq.to_be_bytes());
+            reply[4..].copy_from_slice(packet);
+            seq = seq.wrapping_add(1);
+            if sock.send(reply).is_ok() {
+                resent.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -276,11 +278,8 @@ fn resend_request(p: &[u8]) -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hex::encode as hex;
     use std::net::Ipv4Addr;
-
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
 
     // reference computed with Python cryptography (AES CBC over 32 of 37 bytes)
     #[test]
@@ -319,6 +318,21 @@ mod tests {
         assert_eq!(p[8..16], 0x1122334455667788u64.to_be_bytes());
         assert_eq!(p[16..], (0x01020304u32 + 352).to_be_bytes());
         assert_eq!(sync_packet(false, 0, 0)[0], 0x80);
+    }
+
+    #[test]
+    fn finds_kept_packets_by_number() {
+        let packet = |len| Packet {
+            data: [0; HEADER + alac::MAX_FRAME_BYTES],
+            len,
+        };
+        // Numbers start again after 65535
+        let numbers = [65534, 65535, 0, 1].into_iter().zip(1..);
+        let history = Mutex::new(numbers.map(|(n, len)| (n, packet(len))).collect());
+        let found = |n| kept(&history, n).map(|p| p.len);
+        assert_eq!([65534, 0, 1].map(found), [Some(1), Some(3), Some(4)]);
+        assert_eq!([65533, 2, 30000].map(found), [None; 3]);
+        assert!(kept(&Mutex::default(), 0).is_none());
     }
 
     #[test]

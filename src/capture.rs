@@ -1,8 +1,6 @@
 //! `uxcast capture`: run the media pipelines without a receiver and report
 //! frame rate, keyframes, bit rate and timing.
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -10,7 +8,7 @@ use anyhow::{Context, Result};
 
 use crate::clock;
 use crate::media::alac::{FRAME_SAMPLES, SAMPLE_RATE};
-use crate::media::{self, AudioConfig, AudioStream, VideoConfig, VideoStream};
+use crate::media::{self, AudioConfig, AudioStream, Dump, VideoConfig, VideoStream};
 
 const POLL: Duration = Duration::from_millis(500);
 
@@ -45,13 +43,7 @@ pub fn run(
 fn capture_video(cfg: &VideoConfig, run_time: Duration, dump: Option<&Path>) -> Result<String> {
     let mut stream = VideoStream::start(cfg)?;
     let deadline = Instant::now() + run_time;
-    let mut file = match dump {
-        Some(p) => Some(BufWriter::new(
-            File::create(p).with_context(|| format!("cannot create {}", p.display()))?,
-        )),
-        None => None,
-    };
-    let mut codec_data = Vec::new();
+    let mut dump = Dump::create(dump)?;
     let (mut frames, mut keyframes, mut bytes) = (0u64, 0u64, 0usize);
     let (mut first, mut last, mut max_gap) = (None, Duration::ZERO, Duration::ZERO);
     let expected = (run_time.as_secs_f64() * f64::from(cfg.fps)) as usize;
@@ -66,12 +58,7 @@ fn capture_video(cfg: &VideoConfig, run_time: Duration, dump: Option<&Path>) -> 
             continue;
         };
         ages.push(clock::now().saturating_sub(f.time));
-        if let Some(cd) = &f.codec_data {
-            codec_data.clone_from(cd);
-        }
-        if let Some(w) = &mut file {
-            media::write_annex_b(w, &codec_data, f)?;
-        }
+        dump.frame(f, true)?;
         match first {
             None => first = Some(f.time),
             Some(_) => max_gap = max_gap.max(f.time.saturating_sub(last)),
@@ -88,9 +75,7 @@ fn capture_video(cfg: &VideoConfig, run_time: Duration, dump: Option<&Path>) -> 
         frames += 1;
         bytes += f.data.len();
     }
-    if let Some(w) = &mut file {
-        w.flush()?;
-    }
+    dump.finish()?;
     let span = last.saturating_sub(first.unwrap_or_default()).as_secs_f64();
     let fps = if span > 0.0 {
         (frames - 1) as f64 / span

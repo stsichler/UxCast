@@ -12,8 +12,8 @@ use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, WAIT_
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_DWORD, REG_NOTIFY_CHANGE_LAST_SET,
-    REG_NOTIFY_CHANGE_NAME, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
-    RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegSetKeyValueW,
+    REG_NOTIFY_CHANGE_NAME, RRF_RT_REG_DWORD, RegCloseKey, RegEnumKeyExW, RegGetValueW,
+    RegNotifyChangeKeyValue, RegOpenKeyExW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_sys::Win32::UI::HiDpi::{
@@ -33,6 +33,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::icon;
+use crate::os::{registry_text, wide};
+use crate::sync::lock;
 
 /// Message of the icon to its window.
 const WM_ICON: u32 = WM_APP;
@@ -62,10 +64,6 @@ enum Shown {
 
 static SHOWN: Mutex<Shown> = Mutex::new(Shown::NotYet);
 
-fn shown() -> std::sync::MutexGuard<'static, Shown> {
-    SHOWN.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// Show the icon until [`hide`]. `stop` is called when the user chooses to
 /// stop.
 pub fn show(receiver: &str, stop: fn()) {
@@ -75,7 +73,7 @@ pub fn show(receiver: &str, stop: fn()) {
 
 /// Remove the icon; Windows would keep it after the process has ended.
 pub fn hide() {
-    let mut shown = shown();
+    let mut shown = lock(&SHOWN);
     if let Shown::By(window) = *shown {
         // SAFETY: complete structure; a window that is gone is an error only
         unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(window as HWND)) };
@@ -170,7 +168,7 @@ fn low_word(value: usize) -> u16 {
 
 /// Add the icon to the taskbar, unless it is to be hidden already.
 fn add(window: HWND) {
-    let mut shown = shown();
+    let mut shown = lock(&SHOWN);
     let (Some(tray), false) = (TRAY.get(), matches!(*shown, Shown::NoMore)) else {
         return;
     };
@@ -316,7 +314,8 @@ fn find_settings(exe: &Path) -> Option<String> {
         .map(|name| format!("{ICON_SETTINGS}\\{name}"))
         .find(|entry| {
             number(entry, "UID") == Some(ICON_ID)
-                && text(entry, "ExecutablePath").is_some_and(|p| is_program(&p, exe))
+                && registry_text(HKEY_CURRENT_USER, entry, "ExecutablePath")
+                    .is_some_and(|p| is_program(&p, exe))
         });
     // SAFETY: opened above, not used any more
     unsafe { RegCloseKey(key) };
@@ -350,25 +349,6 @@ fn number(key: &str, name: &str) -> Option<u32> {
         )
     };
     (rc == ERROR_SUCCESS).then_some(value)
-}
-
-fn text(key: &str, name: &str) -> Option<String> {
-    let mut buf = [0u16; 1024];
-    let mut size = size_of_val(&buf) as u32;
-    // SAFETY: zero-terminated strings; `size` is the buffer's size in bytes
-    let rc = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            wide(key).as_ptr(),
-            wide(name).as_ptr(),
-            RRF_RT_REG_SZ,
-            null_mut(),
-            buf.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    let chars = (size as usize / 2).saturating_sub(1); // without the zero
-    (rc == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..chars]))
 }
 
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {
@@ -444,10 +424,6 @@ fn copy_text(s: &str, out: &mut [u16]) {
         let n = c.encode_utf16(rest).len();
         rest = &mut rest[n..];
     }
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
 }
 
 #[cfg(test)]

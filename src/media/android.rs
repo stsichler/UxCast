@@ -15,6 +15,7 @@ use super::bitstream::Codec;
 use super::frames::{Pool, Unit};
 use super::sources::{Monitor, Part, Window};
 use super::video::{FIRST_FRAME_TIMEOUT, FRAME_BUFFER, VideoConfig, VideoSource, Zoom};
+use crate::sync::lock;
 
 mod codec;
 mod ffi;
@@ -250,7 +251,7 @@ impl Video {
                 let result = capture(&cfg, surface, &events, &ready);
                 // Stopping makes it fail, too
                 if !events.stopped() {
-                    *failed.lock().unwrap_or_else(|e| e.into_inner()) = result.err();
+                    *lock(&failed) = result.err();
                 }
             }
         };
@@ -279,7 +280,7 @@ impl Video {
 
     /// Fails if the capture thread did.
     fn check(&self) -> Result<()> {
-        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut failed = lock(&self.failed);
         failed.take().map_or(Ok(()), Err)
     }
 
@@ -307,12 +308,12 @@ impl Video {
                 let keyframe = flags & KEYFRAME != 0;
                 // Some encoders repeat them there by themselves
                 if !keyframe || data.starts_with(config) {
-                    return pool.unit(data, time, keyframe, stop);
+                    return pool.unit(data, time, keyframe, Some(stop));
                 }
                 joined.clear();
                 joined.extend_from_slice(config);
                 joined.extend_from_slice(data);
-                pool.unit(joined, time, keyframe, stop)
+                pool.unit(joined, time, keyframe, Some(stop))
             })?;
             match unit {
                 Some(None) => {}

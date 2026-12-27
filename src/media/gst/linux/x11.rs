@@ -54,26 +54,25 @@ pub fn in_step(fps: u32) -> Option<(u64, u64)> {
 }
 
 fn in_step_with(rates: &[f64], fps: u32) -> Option<(u64, u64)> {
-    let &hz = rates.first()?;
-    let same = rates.iter().all(|r| (r - hz).abs() <= hz / 1e4);
-    let every = (hz / f64::from(fps)).round().max(1.0) as u64;
-    (same && pace::fits(hz, fps)).then_some((every, (1e9 / hz).round() as u64))
+    let (hz, every) = common(rates, fps)?;
+    Some((every.into(), (1e9 / hz).round() as u64))
 }
 
 fn rate_for(rates: &[f64], fps: u32) -> gst::Fraction {
-    let wanted = gst::Fraction::new(fps as i32, 1);
-    let Some(&hz) = rates.first() else {
-        return wanted;
-    };
-    // All screens are captured as one picture
-    if rates.iter().any(|r| (r - hz).abs() > hz / 1e4) || !pace::fits(hz, fps) {
-        return wanted;
+    match common(rates, fps) {
+        Some((hz, every @ 2..)) => {
+            gst::Fraction::new((hz / f64::from(every) * 1e3).round() as i32, 1000)
+        }
+        _ => gst::Fraction::new(fps as i32, 1),
     }
-    let refreshes = (hz / f64::from(fps)).round();
-    if refreshes < 2.0 {
-        return wanted;
-    }
-    gst::Fraction::new((hz / refreshes * 1e3).round() as i32, 1000)
+}
+
+/// The rate of all screens, which are captured as one picture, and how many
+/// refreshes each frame gets; `None` if the rates differ or do not fit.
+fn common(rates: &[f64], fps: u32) -> Option<(f64, u32)> {
+    let &hz = rates.first()?;
+    let same = rates.iter().all(|r| (r - hz).abs() <= hz / 1e4);
+    Some((hz, pace::refreshes(hz, fps).filter(|_| same)?))
 }
 
 #[cfg(test)]

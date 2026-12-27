@@ -206,22 +206,32 @@ pub fn adapters() -> Result<Vec<(IDXGIAdapter1, u64)>> {
     }
 }
 
-/// Texture description for pictures of `size`.
-fn picture_desc(size: (u32, u32)) -> D3D11_TEXTURE2D_DESC {
+/// Description of a plain texture in graphics memory.
+pub fn texture_desc(
+    size: (u32, u32),
+    format: DXGI_FORMAT,
+    bind: D3D11_BIND_FLAG,
+) -> D3D11_TEXTURE2D_DESC {
     D3D11_TEXTURE2D_DESC {
         Width: size.0,
         Height: size.1,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,
         },
         Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        BindFlags: bind.0 as u32,
         ..Default::default()
     }
+}
+
+/// Texture description for pictures of `size`.
+fn picture_desc(size: (u32, u32)) -> D3D11_TEXTURE2D_DESC {
+    let bind = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    texture_desc(size, DXGI_FORMAT_B8G8R8A8_UNORM, bind)
 }
 
 /// A monitor, with the device of its adapter.

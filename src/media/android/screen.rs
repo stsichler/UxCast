@@ -18,6 +18,7 @@ use super::codec::Surface;
 use super::ffi;
 use super::gl::{Part, WHOLE};
 use crate::media::video::Zoom;
+use crate::sync::lock;
 
 /// Size of the surface for a video of this size.
 pub fn surface_size(zoom: Zoom, (width, height): (u32, u32)) -> (u32, u32) {
@@ -72,14 +73,14 @@ static OFFER: Mutex<Option<Offer>> = Mutex::new(None);
 static OFFERED: Condvar = Condvar::new();
 
 fn offer(new: Offer) {
-    *OFFER.lock().unwrap_or_else(|e| e.into_inner()) = Some(new);
+    *lock(&OFFER) = Some(new);
     OFFERED.notify_all();
 }
 
 /// Wait for a capture that needs the screen; `None` if there is none within
 /// `timeout`. A new surface replaces the one before.
 pub fn next_surface(timeout: Duration) -> Option<Offer> {
-    let lock = OFFER.lock().unwrap_or_else(|e| e.into_inner());
+    let lock = lock(&OFFER);
     let waited = OFFERED.wait_timeout_while(lock, timeout, |s| s.is_none());
     waited.unwrap_or_else(|e| e.into_inner()).0.take()
 }
@@ -110,7 +111,7 @@ pub enum Woken {
 
 impl Events {
     fn set(&self, change: impl FnOnce(&mut State)) {
-        change(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()));
+        change(&mut lock(&self.state));
         self.changed.notify_all();
     }
 
@@ -119,14 +120,14 @@ impl Events {
     }
 
     pub fn stopped(&self) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).stop
+        lock(&self.state).stop
     }
 
     /// Wait for the first picture after `due - margin`, but not longer than
     /// until `due + margin`. So a constant share of the screen's pictures is
     /// taken, in step with the screen.
     pub fn wait(&self, due: Duration, margin: Duration) -> Woken {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = lock(&self.state);
         loop {
             if state.stop {
                 return Woken::Stop;

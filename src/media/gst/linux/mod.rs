@@ -94,8 +94,7 @@ impl Screen {
                     bail!("cannot capture a window: {why}");
                 }
                 let all = x11part::windows()?;
-                let id = &sources::window(&all, title)?.id;
-                Self::X11Window(u32::from_str_radix(id.trim_start_matches("0x"), 16)?)
+                Self::X11Window(sources::window(&all, title)?.id.try_into()?)
             }
             Part::Monitor(Choice::Ask) | Part::Window(Choice::Ask) => {
                 bail!("only Wayland desktops ask; `uxcast sources` lists what there is")

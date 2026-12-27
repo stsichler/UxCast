@@ -204,7 +204,10 @@ impl Session {
         Ok(())
     }
 
-    /// Heartbeat; the receiver expects one every two seconds.
+    /// How often the receiver expects [`Self::feedback`].
+    pub const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
+
+    /// Heartbeat.
     pub fn feedback(&mut self) -> Result<()> {
         self.rtsp.request("POST", "/feedback", None, &[])?;
         Ok(())

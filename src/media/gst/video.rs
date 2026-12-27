@@ -492,11 +492,12 @@ pub(super) fn crop_and_borders(zoom: Zoom) -> (String, bool) {
 }
 
 /// Scale to the output size (see [`Zoom`]). Needs a correct pixel aspect ratio
-/// upstream.
+/// upstream. Two threads take 2/3 of the time of one; many (0) are hardly
+/// faster, but need several times the CPU time.
 pub(super) fn scale(width: u32, height: u32, zoom: Zoom, extra_caps: &str) -> String {
     let (crop, borders) = crop_and_borders(zoom);
     format!(
-        "{crop}videoscale add-borders={borders} ! videoconvert n-threads=0 \
+        "{crop}videoscale add-borders={borders} n-threads=2 ! videoconvert n-threads=0 \
          ! video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1{extra_caps}"
     )
 }
@@ -514,7 +515,7 @@ mod tests {
     /// few encoding sessions.
     fn hardware_encoder() -> MutexGuard<'static, ()> {
         static HARDWARE: Mutex<()> = Mutex::new(());
-        HARDWARE.lock().unwrap_or_else(|e| e.into_inner())
+        crate::sync::lock(&HARDWARE)
     }
 
     #[cfg(software_encoders)]

@@ -12,7 +12,7 @@ android {
         minSdk = 29 // the first that lets apps capture sound
         targetSdk = 36
         versionCode = 1
-        versionName = "0.2.0"
+        versionName = "0.2.1"
     }
 }
 

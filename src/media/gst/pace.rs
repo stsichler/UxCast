@@ -12,7 +12,7 @@
 //! - With `repeat=true` it hands on each frame at once, and repeats the last
 //!   one while no others come.
 
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -20,6 +20,8 @@ use gstreamer as gst;
 use gstreamer::glib;
 use gstreamer::prelude::*;
 use gstreamer::subclass::prelude::*;
+
+use crate::sync::lock;
 
 /// How often to look for something to do even if nobody says so (ns).
 const IDLE: i64 = 1_000_000_000;
@@ -29,13 +31,13 @@ pub fn register() -> Result<(), glib::BoolError> {
     gst::Element::register(None, "uxcastpace", gst::Rank::NONE, Pace::static_type())
 }
 
-/// Whether a screen with `hz` refreshes per second shows a whole number of them
-/// for each of `fps` frames, give or take 2 %.
+/// How many refreshes a screen with `hz` of them per second shows for each of
+/// `fps` frames, if that is a whole number, give or take 2 %.
 #[cfg(target_os = "linux")]
-pub fn fits(hz: f64, fps: u32) -> bool {
+pub fn refreshes(hz: f64, fps: u32) -> Option<u32> {
     let fps = f64::from(fps);
     let refreshes = (hz / fps).round().max(1.0);
-    (hz / refreshes - fps).abs() <= fps / 50.0
+    ((hz / refreshes - fps).abs() <= fps / 50.0).then_some(refreshes as u32)
 }
 
 /// Picks frames for a wanted rate. Times are in nanoseconds.
@@ -176,10 +178,6 @@ mod imp {
         /// Ask the source for hardly more frames than that. GNOME then sends
         /// each n-th one if that fits; asked for all, it leaves out many.
         limit: bool,
-    }
-
-    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-        mutex.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     impl Pace {
@@ -688,7 +686,7 @@ mod tests {
     #[test]
     fn screens_that_fit() {
         for (hz, fps) in [(59.95, 30), (60.0, 60), (120.0, 30), (119.88, 60)] {
-            assert!(fits(hz, fps), "{hz} Hz, {fps} fps");
+            assert!(refreshes(hz, fps).is_some(), "{hz} Hz, {fps} fps");
         }
         for (hz, fps) in [
             (144.0, 30),
@@ -697,7 +695,7 @@ mod tests {
             (50.0, 30),
             (120.0, 50),
         ] {
-            assert!(!fits(hz, fps), "{hz} Hz, {fps} fps");
+            assert!(refreshes(hz, fps).is_none(), "{hz} Hz, {fps} fps");
         }
     }
 

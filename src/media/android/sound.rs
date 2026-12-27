@@ -14,6 +14,7 @@ use crate::media::alac::{CHANNELS, SAMPLE_RATE};
 use crate::media::audio::{AudioConfig, AudioSource};
 use crate::media::frames::{Pool, Unit};
 use crate::media::tone::Tone;
+use crate::sync::lock;
 
 /// The app puts the number of the pipe's end here.
 const PIPE: &str = "UXCAST_SOUND";
@@ -32,7 +33,7 @@ static CHANGED: Condvar = Condvar::new();
 
 /// Wait until sound is wanted, at most for `timeout`. Returns whether it is.
 pub fn wanted_within(timeout: Duration) -> bool {
-    let lock = WANTED.lock().unwrap_or_else(|e| e.into_inner());
+    let lock = lock(&WANTED);
     let waited = CHANGED.wait_timeout_while(lock, timeout, |wanted| !*wanted);
     *waited.unwrap_or_else(|e| e.into_inner()).0
 }
@@ -56,7 +57,7 @@ impl Audio {
             AudioSource::Monitor => {
                 let pipe: Option<RawFd> = std::env::var(PIPE).ok().and_then(|n| n.parse().ok());
                 let pipe = pipe.context("only the app can capture the sound of Android")?;
-                let mut wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
+                let mut wanted = lock(&WANTED);
                 if std::mem::replace(&mut *wanted, true) {
                     bail!("the sound is already in use");
                 }
@@ -75,7 +76,7 @@ impl Audio {
     /// Next piece of sound, or `None` after `timeout`.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<Unit>> {
         let (pool, stop) = (&self.pool, &self.stop);
-        let unit = |data: &[u8], time| pool.unit(data, time, false, stop);
+        let unit = |data: &[u8], time| pool.unit(data, time, false, Some(stop));
         let pipe = match &mut self.source {
             Source::Test(tone) => return Ok(tone.next(timeout, std::thread::sleep, unit)),
             Source::App(pipe) => pipe,

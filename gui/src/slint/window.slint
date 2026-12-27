@@ -54,9 +54,17 @@ component Card inherits Rectangle {
     border-radius: 6px;
 }
 
-component Dialog inherits Rectangle {
-    in property <DialogContent> content;
-    callback answered(bool, string);
+/// A box above the page, which does not react meanwhile.
+component DialogFrame inherits Rectangle {
+    in property <string> heading;
+    /// Whether the return key agrees.
+    in property <bool> return-agrees;
+    callback agreed();
+    callback dismissed();
+
+    public function take-focus() {
+        scope.focus();
+    }
 
     background: #00000080;
 
@@ -66,11 +74,11 @@ component Dialog inherits Rectangle {
     scope := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
-                root.answered(false, "");
+                root.dismissed();
                 return accept;
             }
-            if (event.text == Key.Return && content.yes == "") {
-                root.answered(true, "");
+            if (event.text == Key.Return && root.return-agrees) {
+                root.agreed();
                 return accept;
             }
             // The page behind must not get the focus
@@ -90,138 +98,118 @@ component Dialog inherits Rectangle {
                 spacing: 14px;
 
                 Text {
-                    text: content.heading;
+                    text: root.heading;
                     font-size: 18px;
                     font-weight: 600;
                     wrap: word-wrap;
                 }
 
-                ScrollView {
-                    vertical-stretch: 1;
-                    preferred-height: message.preferred-height;
-                    message := Text {
-                        width: parent.visible-width;
-                        text: content.text;
-                        wrap: word-wrap;
-                    }
-                }
-
-                if content.key != "": TextInput {
-                    text: content.key;
-                    read-only: true;
-                    single-line: false;
-                    font-family: Platform.os == OperatingSystemType.windows ? "Consolas" : "DejaVu Sans Mono";
-                    font-size: 13px;
-                    color: Palette.foreground;
-                    horizontal-alignment: center;
-                }
-
-                if content.pin: LineEdit {
-                    property <int> number: content.number;
-                    changed number => {
-                        self.text = "";
-                        box.pin = "";
-                        self.focus();
-                    }
-                    init => { self.focus(); }
-                    edited(text) => { box.pin = text; }
-                    accepted(text) => { root.answered(true, text); }
-                }
-
-                property <string> pin;
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    Button {
-                        text: content.yes == "" ? Texts.close : Texts.cancel;
-                        clicked => { root.answered(false, ""); }
-                    }
-                    if content.yes != "": Button {
-                        text: content.yes;
-                        primary: !content.careful;
-                        enabled: !content.pin || box.pin != "";
-                        clicked => { root.answered(true, box.pin); }
-                    }
-                }
+                @children
             }
+        }
+    }
+}
+
+component Dialog inherits DialogFrame {
+    in property <DialogContent> content;
+    callback answered(bool, string);
+    property <string> pin;
+
+    heading: content.heading;
+    return-agrees: content.yes == "";
+    agreed => { root.answered(true, ""); }
+    dismissed => { root.answered(false, ""); }
+
+    ScrollView {
+        vertical-stretch: 1;
+        preferred-height: message.preferred-height;
+        message := Text {
+            width: parent.visible-width;
+            text: content.text;
+            wrap: word-wrap;
+        }
+    }
+
+    if content.key != "": TextInput {
+        text: content.key;
+        read-only: true;
+        single-line: false;
+        font-family: Platform.os == OperatingSystemType.windows ? "Consolas" : "DejaVu Sans Mono";
+        font-size: 13px;
+        color: Palette.foreground;
+        horizontal-alignment: center;
+    }
+
+    if content.pin: LineEdit {
+        property <int> number: content.number;
+        changed number => {
+            self.text = "";
+            root.pin = "";
+            self.focus();
+        }
+        init => { self.focus(); }
+        edited(text) => { root.pin = text; }
+        accepted(text) => { root.answered(true, text); }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Button {
+            text: content.yes == "" ? Texts.close : Texts.cancel;
+            clicked => { root.answered(false, ""); }
+        }
+        if content.yes != "": Button {
+            text: content.yes;
+            primary: !content.careful;
+            enabled: !content.pin || root.pin != "";
+            clicked => { root.answered(true, root.pin); }
         }
     }
 
     property <int> number: content.number;
     changed number => {
         if (!content.pin) {
-            scope.focus();
+            root.take-focus();
         }
     }
     init => {
         if (!content.pin) {
-            scope.focus();
+            root.take-focus();
         }
     }
 }
 
-component SettingsDialog inherits Rectangle {
+component SettingsDialog inherits DialogFrame {
     in property <[SettingRow]> rows;
     callback set(int, int);
     callback closed();
 
-    background: #00000080;
+    heading: Texts.settings;
+    return-agrees: true;
+    agreed => { root.closed(); }
+    dismissed => { root.closed(); }
 
-    // Nothing behind it reacts
-    TouchArea { }
-
-    scope := FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Escape || event.text == Key.Return) {
-                root.closed();
-                return accept;
-            }
-            // The page behind must not get the focus
-            return event.text == Key.Tab ? reject : accept;
-        }
-
-        Rectangle {
-            width: min(parent.width - 32px, 400px);
-            height: min(parent.height - 32px, box.preferred-height);
-            background: Palette.background;
-            border-width: 1px;
-            border-color: Palette.border;
-            border-radius: 8px;
-
-            box := VerticalLayout {
-                padding: 20px;
-                spacing: 14px;
-
-                Text {
-                    text: Texts.settings;
-                    font-size: 18px;
-                    font-weight: 600;
-                }
-
-                for row[place] in root.rows: VerticalLayout {
-                    spacing: 4px;
-                    Text { text: row.title; }
-                    ComboBox {
-                        accessible-label: row.title;
-                        model: row.choices;
-                        current-index: row.chosen;
-                        selected => { root.set(place, self.current-index); }
-                    }
-                }
-
-                HorizontalLayout {
-                    alignment: end;
-                    Button {
-                        text: Texts.close;
-                        clicked => { root.closed(); }
-                    }
-                }
-            }
+    for row[place] in root.rows: VerticalLayout {
+        spacing: 4px;
+        Text { text: row.title; }
+        ComboBox {
+            accessible-label: row.title;
+            model: row.choices;
+            current-index: row.chosen;
+            selected => { root.set(place, self.current-index); }
         }
     }
 
-    init => { scope.focus(); }
+    HorizontalLayout {
+        alignment: end;
+        Button {
+            text: Texts.close;
+            clicked => { root.closed(); }
+        }
+    }
+
+    init => { root.take-focus(); }
 }
 
 export component MainWindow inherits Window {
@@ -230,6 +218,8 @@ export component MainWindow inherits Window {
     in-out property <bool> sound: true;
 
     in property <[Entry]> receivers;
+    /// Not while the window is in the back.
+    in property <bool> searching: true;
     /// Name of the chosen one.
     in-out property <string> receiver;
     // Shown while there are no receivers
@@ -331,7 +321,7 @@ export component MainWindow inherits Window {
                 text: Texts.where-to;
                 vertical-alignment: center;
             }
-            Spinner {
+            if root.searching && root.receivers.length == 0: Spinner {
                 width: 16px;
                 height: 16px;
                 indeterminate: true;

@@ -344,9 +344,7 @@ mod tests {
          0000008c";
 
     fn sample() -> Vec<u8> {
-        let digits = SAMPLE.as_bytes().chunks(2);
-        let byte = |d| u8::from_str_radix(std::str::from_utf8(d).unwrap(), 16).unwrap();
-        digits.map(byte).collect()
+        crate::hex::decode(SAMPLE).unwrap()
     }
 
     fn contents() -> Dictionary {

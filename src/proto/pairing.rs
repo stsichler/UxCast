@@ -23,9 +23,8 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::plist::{self, Dictionary, Value};
 use super::rtsp::{BINARY_PLIST, OCTET_STREAM, Rtsp};
-use super::{from_plist, random, srp};
+use super::{Aes128Ctr, from_plist, random, sha512_16, srp};
 
-type Aes128Ctr = ctr::Ctr128BE<Aes128>;
 type Aes128Gcm16 = AesGcm<Aes128, U16>;
 
 const TAG: usize = 16;
@@ -213,14 +212,6 @@ pub fn is_guessable(receiver_key: &[u8; 32], device_id: &str) -> bool {
     })
 }
 
-fn sha512_16(label: &[u8], secret: &[u8]) -> [u8; 16] {
-    let hash = Sha512::new()
-        .chain_update(label)
-        .chain_update(secret)
-        .finalize();
-    hash[..16].try_into().unwrap()
-}
-
 fn verify_cipher(shared_secret: &[u8; 32]) -> Aes128Ctr {
     let key = sha512_16(b"Pair-Verify-AES-Key", shared_secret);
     let iv = sha512_16(b"Pair-Verify-AES-IV", shared_secret);
@@ -235,10 +226,7 @@ pub fn open_mode_key(shared_secret: &[u8; 32]) -> [u8; 16] {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
+    use crate::hex::encode as hex;
 
     /// The receiver's side of pair-verify, step 1: the 96-byte reply to `msg`,
     /// signed with `key`.

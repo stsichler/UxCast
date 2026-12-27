@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 
-use crate::os;
 use crate::proto::{Target, Trust, random};
 use crate::status::{self, Event, warning};
+use crate::{hex, os};
 
 const KEY_TYPE: &str = "ed25519";
 
@@ -62,7 +62,7 @@ impl Known {
         } else {
             "\n"
         };
-        let line = format!("{newline}{KEY_TYPE} {} {name}\n", hex(key));
+        let line = format!("{newline}{KEY_TYPE} {} {name}\n", hex::encode(key));
         os::open_private(OpenOptions::new().append(true).create(true), path)
             .and_then(|mut f| f.write_all(line.as_bytes()))
             .with_context(|| format!("cannot write {}", path.display()))
@@ -81,9 +81,7 @@ impl Known {
             .filter(|l| parse_line(l).is_none_or(|(_, n)| !same_name(&n, name)))
             .map(|l| format!("{l}\n"))
             .collect();
-        let new = path.with_extension("new");
-        write_private(&new, &kept)?;
-        fs::rename(&new, &path).with_context(|| format!("cannot write {}", path.display()))?;
+        write_private(&path, &kept)?;
         self.entries.retain(|(_, n)| !same_name(n, name));
         Ok(count)
     }
@@ -214,7 +212,7 @@ pub fn list() -> Result<()> {
         eprintln!("no known receivers");
     }
     for (key, name) in &known.entries {
-        println!("{}  {name}", hex(key));
+        println!("{}  {name}", hex::encode(key));
     }
     Ok(())
 }
@@ -235,11 +233,12 @@ fn ask(question: &Event, without_terminal: &str) -> Result<String> {
         bail!("unknown receiver: {without_terminal}");
     }
     status::report(question);
-    let mut line = String::new();
-    if stdin.read_line(&mut line)? == 0 {
-        bail!("no answer");
-    }
-    Ok(line.trim().to_string())
+    let line = if status::is_json() {
+        status::answer()
+    } else {
+        stdin.lines().next().transpose()?
+    };
+    Ok(line.context("no answer")?.trim().to_string())
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -256,7 +255,7 @@ fn own_key(dir: Option<&Path>) -> Result<SigningKey> {
     }
     let key = SigningKey::from_bytes(&random());
     create_parent(&path)?;
-    write_private(&path, &format!("{}\n", hex(&key.to_bytes())))?;
+    write_private(&path, &format!("{}\n", hex::encode(&key.to_bytes())))?;
     Ok(key)
 }
 
@@ -273,11 +272,13 @@ fn create_parent(path: &Path) -> Result<()> {
     os::create_private_dir(dir).with_context(|| format!("cannot create {}", dir.display()))
 }
 
-/// Write a file that only the user can read.
+/// Write a file that only the user can read; never leaves half of it there.
 fn write_private(path: &Path, text: &str) -> Result<()> {
+    let new = path.with_extension("new");
     let mut options = OpenOptions::new();
-    os::open_private(options.write(true).create(true).truncate(true), path)
+    os::open_private(options.write(true).create(true).truncate(true), &new)
         .and_then(|mut f| f.write_all(text.as_bytes()))
+        .and_then(|()| fs::rename(&new, path))
         .with_context(|| format!("cannot write {}", path.display()))
 }
 
@@ -287,19 +288,8 @@ fn parse_line(line: &str) -> Option<(Key, String)> {
     (kind == KEY_TYPE).then_some((parse_key(key)?, name.trim().to_string()))
 }
 
-fn parse_key(hex: &str) -> Option<Key> {
-    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut key = [0; 32];
-    for (i, b) in key.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(key)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+fn parse_key(digits: &str) -> Option<Key> {
+    hex::decode(digits)?.try_into().ok()
 }
 
 /// The key as `openssl pkey -in FILE -noout -text_pub` prints it.
@@ -313,7 +303,7 @@ fn for_comparison(key: &Key) -> String {
 }
 
 /// Names ignore case, so that "tv" cannot pose as "TV".
-fn same_name(a: &str, b: &str) -> bool {
+pub fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
@@ -334,7 +324,7 @@ mod tests {
 
     impl Dir {
         fn new() -> Self {
-            let name = format!("uxcast-test-{}", hex(&random::<8>()));
+            let name = format!("uxcast-test-{}", hex::encode(&random::<8>()));
             Self(std::env::temp_dir().join(name))
         }
         fn file(&self) -> PathBuf {
@@ -388,7 +378,7 @@ mod tests {
     fn forgetting_keeps_everything_else() {
         let dir = Dir::new();
         fs::create_dir(&dir.0).unwrap();
-        let other = format!("# my receivers\ned25519 {} Kitchen", hex(&B)); // no newline
+        let other = format!("# my receivers\ned25519 {} Kitchen", hex::encode(&B)); // no newline
         fs::write(dir.file(), &other).unwrap();
         dir.user("TV", false).remember(&A);
         let mut known = Known::load(Some(&dir.0)).unwrap();
@@ -404,7 +394,7 @@ mod tests {
     #[test]
     fn names_from_the_network_cannot_add_lines() {
         let dir = Dir::new();
-        let name = format!("TV\ned25519 {} Bank\x1b[2J", hex(&B));
+        let name = format!("TV\ned25519 {} Bank\x1b[2J", hex::encode(&B));
         dir.user(&name, false).remember(&A);
         let known = Known::load(Some(&dir.0)).unwrap();
         assert_eq!(known.entries.len(), 1);

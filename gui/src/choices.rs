@@ -2,6 +2,7 @@
 
 use crate::cli::Sources;
 use crate::i18n::{tr, tr_with};
+use crate::settings::Settings;
 
 /// Longest text of an entry, in characters.
 const LONGEST: usize = 45;
@@ -59,6 +60,22 @@ pub fn choices(sources: &Sources) -> Vec<Choice> {
     all
 }
 
+/// Where the `chosen` one is in a new list; the first one if it is gone.
+pub fn place(all: &[Choice], chosen: Option<&Choice>) -> usize {
+    let same = |c: &Choice| chosen.is_some_and(|old| old.args == c.args);
+    all.iter().position(same).unwrap_or(0)
+}
+
+/// Parameters of `uxcast cast`, apart from the receiver.
+pub fn cast_args(chosen: Option<&Choice>, sound: bool, settings: &Settings) -> Vec<String> {
+    let mut args = chosen.map(|c| c.args.clone()).unwrap_or_default();
+    if !sound {
+        args.push("--no-audio".into());
+    }
+    args.extend(settings.args());
+    args
+}
+
 fn shorten(text: &str) -> String {
     if text.chars().count() <= LONGEST {
         return text.into();
@@ -113,6 +130,25 @@ mod tests {
         };
         assert_eq!(labels(&s)[1].chars().count(), LONGEST);
         assert_eq!(choices(&s)[1].args, ["--window", "0x1"]);
+    }
+
+    #[test]
+    fn the_chosen_one_stays_chosen() {
+        let window = |label: &str, id| Choice::new(label, &["--window", id]);
+        let all = [Choice::new("Whole screen", &[]), window("New title", "0x2")];
+        assert_eq!(place(&all, Some(&window("Old title", "0x2"))), 1);
+        assert_eq!(place(&all, Some(&window("Gone", "0x3"))), 0);
+        assert_eq!(place(&all, None), 0);
+    }
+
+    #[test]
+    fn parameters_of_the_cast() {
+        let settings = Settings::default();
+        let chosen = Choice::new("Film", &["--window", "0x2"]);
+        let expected = ["--window", "0x2", "--no-audio"].map(String::from);
+        let args = cast_args(Some(&chosen), false, &settings);
+        assert_eq!(args, [&expected[..], &settings.args()].concat());
+        assert_eq!(cast_args(None, true, &settings), settings.args());
     }
 
     #[test]

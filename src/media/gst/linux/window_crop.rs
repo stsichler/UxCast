@@ -47,7 +47,7 @@ pub fn install(crop: &gst::Element) -> Result<()> {
     });
     let types = gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER;
     pad.add_probe(types, move |_, info| {
-        let mut follow = state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut follow = crate::sync::lock(&state);
         follow(info);
         gst::PadProbeReturn::Ok
     });

@@ -13,10 +13,12 @@ mod connect;
 mod discovery;
 #[cfg(test)]
 mod heap_count;
+mod hex;
 mod media;
 mod os;
 mod proto;
 mod status;
+mod sync;
 #[cfg_attr(target_os = "android", path = "tray/android.rs")]
 mod tray;
 mod trust;
@@ -343,7 +345,7 @@ fn cmd_sources(json: bool) -> Result<()> {
     }
     println!("Windows:");
     for w in windows {
-        println!("  {}  {}  ({})", w.id, w.title, w.program);
+        println!("  {:#x}  {}  ({})", w.id, w.title, w.program);
     }
     Ok(())
 }

@@ -20,12 +20,12 @@ pub mod alac;
 mod android;
 mod audio;
 pub mod bitstream;
+mod dump;
 #[cfg(not(gst))]
 mod frames;
 #[cfg(gst)]
 mod gst;
 mod h264;
-#[cfg(any(test, not(gst)))]
 mod h265;
 #[cfg(windows)]
 mod monitors;
@@ -59,7 +59,8 @@ pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
 #[cfg(not(windows))]
 pub use backend::list_sources;
 pub use backend::{Encoder, init};
-pub use bitstream::{Codec, parameter_sets, write_annex_b};
+pub use bitstream::{Codec, parameter_sets};
+pub use dump::Dump;
 #[cfg(windows)]
 pub use monitors::list_sources;
 pub use video::{

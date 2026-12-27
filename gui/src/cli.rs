@@ -4,12 +4,9 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
 
 use futures_channel::{mpsc, oneshot};
 use serde::Deserialize;
@@ -20,14 +17,11 @@ use crate::i18n::{tr, tr_with};
 /// Seconds to listen for receivers, each time.
 const SCAN_SECONDS: &str = "3";
 
-/// How long a cast may take to end by itself while it is not streaming yet.
-const PATIENCE: Duration = Duration::from_secs(1);
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Receiver {
-    pub name: String,
+#[derive(Debug, Deserialize)]
+struct Receiver {
+    name: String,
     /// Whether it accepts UxCast.
-    pub open: bool,
+    open: bool,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
@@ -152,19 +146,30 @@ async fn list<T: DeserializeOwned>(args: &[&str]) -> Result<T, String> {
         .map_err(|_| tr("uxcast and uxcast-gui are of different versions").into())
 }
 
-/// The receivers that accept UxCast.
-pub async fn receivers() -> Result<Vec<Receiver>, String> {
-    let mut all: Vec<Receiver> = list(&["scan", "--json", "--timeout", SCAN_SECONDS]).await?;
-    all.retain(|r| r.open);
-    Ok(all)
+/// Names of the receivers that accept UxCast.
+pub async fn receivers() -> Result<Vec<String>, String> {
+    let all: Vec<Receiver> = list(&["scan", "--json", "--timeout", SCAN_SECONDS]).await?;
+    Ok(all.into_iter().filter(|r| r.open).map(|r| r.name).collect())
 }
 
-pub async fn sources() -> Result<Sources, String> {
-    list(&["sources", "--json"]).await
+/// Without a list the whole screen remains.
+pub async fn sources() -> Sources {
+    list(&["sources", "--json"]).await.unwrap_or_default()
 }
 
-pub async fn encoders() -> Result<Vec<Encoder>, String> {
-    list(&["encoders", "--json"]).await
+/// The encoders of this computer, looked up once; without a list there is only
+/// the automatic choice.
+pub async fn encoders() -> Vec<Encoder> {
+    thread_local! {
+        static KNOWN: RefCell<Vec<Encoder>> = RefCell::default();
+    }
+    let known = KNOWN.with_borrow(Vec::clone);
+    if !known.is_empty() {
+        return known;
+    }
+    let all: Vec<Encoder> = list(&["encoders", "--json"]).await.unwrap_or_default();
+    KNOWN.set(all.clone());
+    all
 }
 
 /// A running cast. It ends when this is dropped, or this program ends: that
@@ -178,8 +183,6 @@ pub struct Cast {
 #[derive(Clone)]
 pub struct Stopper {
     input: Rc<RefCell<Option<ChildStdin>>>,
-    process: Arc<Mutex<Child>>,
-    streaming: Arc<AtomicBool>,
 }
 
 impl Cast {
@@ -197,24 +200,17 @@ impl Cast {
         let output = process.stdout.take().ok_or("no output of uxcast")?;
         let stopper = Stopper {
             input: Rc::new(RefCell::new(input)),
-            process: Arc::new(Mutex::new(process)),
-            streaming: Arc::default(),
         };
         let (sender, events) = mpsc::unbounded();
-        let process = Arc::clone(&stopper.process);
-        let streaming = Arc::clone(&stopper.streaming);
         thread::spawn(move || {
             for line in BufReader::new(output).lines() {
                 let Ok(line) = line else { break };
                 // A line this version does not understand does no harm
                 let event = serde_json::from_str(&line).unwrap_or(Event::Other);
-                if event == Event::Streaming {
-                    streaming.store(true, Ordering::Relaxed);
-                }
                 // Read on if nobody listens: the cast must not get stuck
                 let _ = sender.unbounded_send(event);
             }
-            let _ = lock(&process).wait();
+            let _ = process.wait();
         });
         Ok(Self { stopper, events })
     }
@@ -243,23 +239,10 @@ impl Drop for Cast {
 }
 
 impl Stopper {
+    /// Closes the input of the cast, which then ends.
     pub fn stop(&self) {
-        if self.input.take().is_none() {
-            return; // done before
-        }
-        // Only a cast that is connected watches its input
-        if !self.streaming.load(Ordering::Relaxed) {
-            let process = Arc::clone(&self.process);
-            thread::spawn(move || {
-                thread::sleep(PATIENCE);
-                let _ = lock(&process).kill(); // harmless if it has ended
-            });
-        }
+        self.input.take();
     }
-}
-
-fn lock(process: &Mutex<Child>) -> std::sync::MutexGuard<'_, Child> {
-    process.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

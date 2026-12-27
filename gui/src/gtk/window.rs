@@ -7,27 +7,23 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::APP_ID;
-use crate::choices::{Choice, choices};
-use crate::cli::{self, Receiver};
+use crate::choices::{Choice, cast_args, choices, place};
+use crate::cli;
 use crate::i18n::tr;
+use crate::search::{Found, PAUSE, Presence, explain};
 use crate::settings::{Setting, Settings};
 use crate::share::{Question, Running, View, share};
 
 use super::dialogs;
 
-/// Pause between two searches for receivers, in seconds.
-const PAUSE: u32 = 2;
-/// A receiver goes from the list if this many searches in a row miss it.
-const MISSES: u32 = 2;
-
 const CHOOSE: &str = "choose";
 const SHARE: &str = "share";
 
-struct Found {
-    receiver: Receiver,
+/// A receiver in the list.
+struct Row {
+    name: String,
     row: adw::ActionRow,
     check: gtk::CheckButton,
-    missed: u32,
 }
 
 struct Ui {
@@ -40,7 +36,10 @@ struct Ui {
     receivers: adw::PreferencesGroup,
     /// Shown while there are no receivers.
     none: adw::ActionRow,
-    found: RefCell<Vec<Found>>,
+    found: RefCell<Found>,
+    rows: RefCell<Vec<Row>>,
+    spinner: gtk::Spinner,
+    presence: Presence,
     /// Not shown: gives the others their group, and is on if none is.
     nobody: gtk::CheckButton,
     start: gtk::Button,
@@ -152,6 +151,9 @@ impl Ui {
             receivers,
             none,
             found: RefCell::default(),
+            rows: RefCell::default(),
+            spinner,
+            presence: Presence::default(),
             nobody: gtk::CheckButton::builder().active(true).build(),
             start,
             status,
@@ -182,32 +184,38 @@ impl Ui {
             })
             .build();
         self.window.add_action_entries([settings]);
-        // Other windows may have come and gone while this one was in the back
         let ui = Rc::clone(self);
         self.window.connect_is_active_notify(move |window| {
-            if window.is_active() {
+            let here = window.is_active();
+            ui.presence.set(here);
+            ui.show_spinner();
+            // Other windows may have come and gone while this one was in the back
+            if here {
                 let ui = Rc::clone(&ui);
                 glib::spawn_future_local(async move { ui.update_sources().await });
             }
         });
         let ui = Rc::clone(self);
-        glib::spawn_future_local(async move {
-            ui.update_sources().await;
-            ui.search().await;
-        });
+        glib::spawn_future_local(async move { ui.update_sources().await });
+        let ui = Rc::clone(self);
+        glib::spawn_future_local(async move { ui.search().await });
+    }
+
+    /// Only while there is a search and it has found nothing.
+    fn show_spinner(&self) {
+        let nothing = self.found.borrow().is_empty();
+        self.spinner
+            .set_spinning(nothing && self.presence.is_here());
     }
 
     async fn update_sources(&self) {
-        // Without a list the whole screen remains
-        let new = choices(&cli::sources().await.unwrap_or_default());
+        let new = choices(&cli::sources().await);
         if *self.choices.borrow() == new {
             return;
         }
-        let chosen = self.chosen();
+        let place = place(&new, self.chosen().as_ref());
         let labels: Vec<_> = new.iter().map(|c| c.label.as_str()).collect();
         self.source.set_model(Some(&gtk::StringList::new(&labels)));
-        let same = |c: &Choice| chosen.as_ref().is_some_and(|old| old.args == c.args);
-        let place = new.iter().position(same).unwrap_or(0);
         self.source.set_selected(place as u32);
         self.choices.replace(new);
     }
@@ -217,89 +225,77 @@ impl Ui {
         self.choices.borrow().get(place).cloned()
     }
 
-    /// Keep the list of receivers up to date, as long as the GUI runs.
+    /// Keep the list of receivers up to date while the user is at the window.
     async fn search(self: &Rc<Self>) {
         loop {
+            self.presence.wait().await;
             if self.pages.visible_child_name().as_deref() == Some(CHOOSE) {
                 let result = cli::receivers().await;
                 self.show_receivers(result);
             }
-            glib::timeout_future_seconds(PAUSE).await;
+            glib::timeout_future(PAUSE).await;
         }
     }
 
-    fn show_receivers(self: &Rc<Self>, result: Result<Vec<Receiver>, String>) {
-        let (now, title, hint) = match result {
-            Ok(now) => (
-                now,
-                tr("No receivers found"),
-                tr("Is UxPlay running, with -open?"),
-            ),
-            Err(e) => {
-                self.none.set_title(tr("Cannot search for receivers"));
-                self.none.set_subtitle(&glib::markup_escape_text(&e));
-                (Vec::new(), "", "")
-            }
-        };
-        if !title.is_empty() {
-            self.none.set_title(title);
-            self.none.set_subtitle(hint);
+    fn chosen_receiver(&self) -> Option<String> {
+        let rows = self.rows.borrow();
+        let chosen = rows.iter().find(|r| r.check.is_active());
+        chosen.map(|r| r.name.clone())
+    }
+
+    fn show_receivers(self: &Rc<Self>, result: Result<Vec<String>, String>) {
+        let (now, title, text) = explain(result);
+        self.none.set_title(title);
+        self.none.set_subtitle(&glib::markup_escape_text(&text));
+        let changes = self.found.borrow_mut().update(now);
+        if changes.none() {
+            return;
         }
-        let mut found = self.found.borrow_mut();
-        found.retain_mut(|f| {
-            let there = now.contains(&f.receiver);
-            f.missed = if there { 0 } else { f.missed + 1 };
-            let keep = f.missed < MISSES;
-            if !keep {
-                if f.check.is_active() {
-                    self.nobody.set_active(true);
-                }
-                self.receivers.remove(&f.row);
+        let chosen = self.chosen_receiver();
+        self.rows.borrow_mut().retain(|r| {
+            let stays = !changes.gone.contains(&r.name);
+            if !stays {
+                self.receivers.remove(&r.row);
             }
-            keep
+            stays
         });
-        for receiver in now {
-            if found.iter().any(|f| f.receiver == receiver) {
-                continue;
-            }
-            let check = gtk::CheckButton::builder().group(&self.nobody).build();
-            let row = adw::ActionRow::builder()
-                .title(glib::markup_escape_text(&receiver.name))
-                .activatable_widget(&check)
-                .build();
-            row.add_prefix(&check);
-            let ui = Rc::downgrade(self);
-            check.connect_toggled(move |_| {
-                if let Some(ui) = ui.upgrade() {
-                    ui.start.set_sensitive(!ui.nobody.is_active());
-                }
-            });
-            self.receivers.add(&row);
-            found.push(Found {
-                receiver,
-                row,
-                check,
-                missed: 0,
-            });
+        for name in changes.new {
+            let row = self.new_row(name);
+            self.receivers.add(&row.row);
+            self.rows.borrow_mut().push(row);
         }
+        let found = self.found.borrow();
         self.none.set_visible(found.is_empty());
-        let only = match &found[..] {
-            [one] if self.nobody.is_active() => Some(one.check.clone()),
-            _ => None,
-        };
-        drop(found);
-        if let Some(check) = only {
-            check.set_active(true);
-        }
-        self.start.set_sensitive(!self.nobody.is_active());
+        let chosen = found.choose(chosen.as_deref());
+        // Changing them calls back, so nothing may be borrowed for writing
+        let rows = self.rows.borrow();
+        let row = rows.iter().find(|r| Some(r.name.as_str()) == chosen);
+        row.map_or(&self.nobody, |r| &r.check).set_active(true);
+        self.start.set_sensitive(row.is_some());
+        self.show_spinner();
+    }
+
+    fn new_row(self: &Rc<Self>, name: String) -> Row {
+        let check = gtk::CheckButton::builder().group(&self.nobody).build();
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&name))
+            .activatable_widget(&check)
+            .build();
+        row.add_prefix(&check);
+        let ui = Rc::downgrade(self);
+        check.connect_toggled(move |_| {
+            if let Some(ui) = ui.upgrade() {
+                ui.start.set_sensitive(!ui.nobody.is_active());
+            }
+        });
+        Row { name, row, check }
     }
 
     async fn open_settings(self: &Rc<Self>) {
         if self.setting.replace(true) {
             return;
         }
-        // Without a list there is only the automatic choice
-        let encoders = cli::encoders().await.unwrap_or_default();
+        let encoders = cli::encoders().await;
         let group = adw::PreferencesGroup::new();
         for setting in Setting::ALL {
             let (choices, place) = self.settings.borrow().choices(setting, &encoders);
@@ -351,21 +347,11 @@ impl Ui {
 
     /// Share until it ends, for whatever reason.
     async fn share(&self) {
-        let chosen = |f: &&Found| f.check.is_active();
-        let name = self
-            .found
-            .borrow()
-            .iter()
-            .find(chosen)
-            .map(|f| f.receiver.name.clone());
-        let Some(name) = name else {
+        let Some(name) = self.chosen_receiver() else {
             return;
         };
-        let mut args = self.chosen().map(|c| c.args).unwrap_or_default();
-        if !self.sound.is_active() {
-            args.push("--no-audio".into());
-        }
-        args.extend(self.settings.borrow().args());
+        let sound = self.sound.is_active();
+        let args = cast_args(self.chosen().as_ref(), sound, &self.settings.borrow());
         share(self, &self.running, &name, &args).await;
     }
 }

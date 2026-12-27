@@ -10,7 +10,7 @@ use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE}
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+    HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
 };
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_READOBJECTS, OpenInputDesktop,
@@ -85,27 +85,30 @@ pub fn exit_now(code: i32) -> ! {
 
 /// Identifies this machine; empty if unknown.
 pub fn machine_id() -> Vec<u8> {
-    let key = wide("SOFTWARE\\Microsoft\\Cryptography");
-    let name = wide("MachineGuid");
-    let mut buf = [0u16; 64];
+    let key = "SOFTWARE\\Microsoft\\Cryptography";
+    registry_text(HKEY_LOCAL_MACHINE, key, "MachineGuid")
+        .unwrap_or_default()
+        .into_bytes()
+}
+
+/// A text of the registry (its 64-bit view), up to 1023 characters.
+pub fn registry_text(root: HKEY, key: &str, name: &str) -> Option<String> {
+    let mut buf = [0u16; 1024];
     let mut size = std::mem::size_of_val(&buf) as u32;
     // SAFETY: zero-terminated strings; `size` is the buffer's size in bytes
     let rc = unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            name.as_ptr(),
+            root,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
             RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
             std::ptr::null_mut(),
             buf.as_mut_ptr().cast(),
             &mut size,
         )
     };
-    if rc != ERROR_SUCCESS {
-        return Vec::new();
-    }
     let chars = (size as usize / 2).saturating_sub(1); // without the zero
-    String::from_utf16_lossy(&buf[..chars]).into_bytes()
+    (rc == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..chars]))
 }
 
 pub fn host_name() -> Option<String> {
@@ -135,7 +138,8 @@ pub fn open_private(options: &mut OpenOptions, path: &Path) -> io::Result<File> 
     options.open(path)
 }
 
-fn wide(s: &str) -> Vec<u16> {
+/// Text as Windows takes it, with a zero at the end.
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 

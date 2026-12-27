@@ -67,7 +67,7 @@ mod imp {
             let due = id.time().nseconds();
             let now = || self.obj().time().nseconds();
             let late = now() as i64 - due as i64;
-            let mut clock = clock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut clock = crate::sync::lock(clock);
             clock.wait(|| {
                 due.checked_sub(now())
                     .filter(|&t| t > 0)

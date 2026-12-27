@@ -1,7 +1,7 @@
 //! What can be captured apart from the whole screen: a monitor or a window.
 
 use anyhow::{Result, bail};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 /// Name that leaves the choice to the desktop.
 const ASK: &str = "ask";
@@ -45,9 +45,15 @@ pub struct Monitor {
 
 #[derive(Debug, Serialize)]
 pub struct Window {
-    pub id: String,
+    /// Shown as `0x…`.
+    #[serde(serialize_with = "as_hex")]
+    pub id: u64,
     pub title: String,
     pub program: String,
+}
+
+fn as_hex<S: Serializer>(id: &u64, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_str(&format_args!("{id:#x}"))
 }
 
 /// The monitor called `name`.
@@ -62,7 +68,9 @@ pub fn monitor<'a>(all: &'a [Monitor], name: &str) -> Result<&'a Monitor> {
 /// The window with this id or title; part of the title will do if only one
 /// window has it.
 pub fn window<'a>(all: &'a [Window], wanted: &str) -> Result<&'a Window> {
-    if let Some(found) = all.iter().find(|w| w.id == wanted) {
+    let id = wanted.strip_prefix("0x");
+    let id = id.and_then(|digits| u64::from_str_radix(digits, 16).ok());
+    if let Some(found) = all.iter().find(|w| Some(w.id) == id) {
         return Ok(found);
     }
     let lower = wanted.to_lowercase();
@@ -78,7 +86,9 @@ pub fn window<'a>(all: &'a [Window], wanted: &str) -> Result<&'a Window> {
         [one] => Ok(one),
         [] => bail!("no window {wanted:?}; `uxcast sources` lists them"),
         _ => {
-            let list = found.iter().map(|w| format!("\n  {}  {}", w.id, w.title));
+            let list = found
+                .iter()
+                .map(|w| format!("\n  {:#x}  {}", w.id, w.title));
             bail!(
                 "several windows fit {wanted:?}, use the id:{}",
                 list.collect::<String>()
@@ -92,27 +102,37 @@ mod tests {
     use super::*;
 
     fn windows(titles: &[&str]) -> Vec<Window> {
-        let window = |(i, title): (usize, &&str)| Window {
-            id: format!("{:#x}", i + 1),
+        let window = |(id, title): (u64, &&str)| Window {
+            id,
             title: (*title).into(),
             program: String::new(),
         };
-        titles.iter().enumerate().map(window).collect()
+        (1..).zip(titles).map(window).collect()
     }
 
     #[test]
     fn window_by_id_title_or_part_of_it() {
         let all = windows(&["Film", "Film - Player", "Über uns"]);
-        let id = |wanted| window(&all, wanted).map(|w| w.id.clone());
-        assert_eq!(id("0x2").unwrap(), "0x2");
-        assert_eq!(id("film").unwrap(), "0x1", "the whole title first");
-        assert_eq!(id("player").unwrap(), "0x2");
-        assert_eq!(id("über").unwrap(), "0x3");
+        let id = |wanted| window(&all, wanted).map(|w| w.id);
+        assert_eq!(id("0x2").unwrap(), 2);
+        assert_eq!(id("film").unwrap(), 1, "the whole title first");
+        assert_eq!(id("player").unwrap(), 2);
+        assert_eq!(id("über").unwrap(), 3);
         assert!(id("music").is_err());
         let several = id("l").unwrap_err().to_string();
         assert!(
             several.contains("0x1") && several.contains("0x2"),
             "{several}"
+        );
+    }
+
+    #[test]
+    fn window_as_json() {
+        let mut window = windows(&["Film"]).remove(0);
+        window.id = 0x1a0_0003;
+        assert_eq!(
+            serde_json::to_string(&window).unwrap(),
+            r#"{"id":"0x1a00003","title":"Film","program":""}"#
         );
     }
 
