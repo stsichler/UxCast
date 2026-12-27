@@ -16,4 +16,5 @@ for arch in aarch64 x86_64 i686; do
     name=$(echo "$arch" | tr '[:lower:]' '[:upper:]')
     export "CARGO_TARGET_${name}_LINUX_ANDROID_LINKER=$bin/$arch-linux-android$api-clang"
 done
+export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$bin/armv7a-linux-androideabi$api-clang"
 PATH=$HOME/.cargo/bin:$PATH exec cargo "$@"

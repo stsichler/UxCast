@@ -17,9 +17,13 @@ android {
 }
 
 // The Rust part, see ../native. The debug version also runs in emulators.
+val phones = mapOf(
+    "arm64-v8a" to "aarch64-linux-android",
+    "armeabi-v7a" to "armv7-linux-androideabi",
+)
 val targets = mapOf(
-    "debug" to mapOf("arm64-v8a" to "aarch64", "x86_64" to "x86_64", "x86" to "i686"),
-    "release" to mapOf("arm64-v8a" to "aarch64"),
+    "debug" to phones + mapOf("x86_64" to "x86_64-linux-android", "x86" to "i686-linux-android"),
+    "release" to phones,
 )
 
 abstract class CargoBuild : DefaultTask() {
@@ -36,7 +40,7 @@ abstract class CargoBuild : DefaultTask() {
 
     @TaskAction
     fun build() {
-        val triples = architectures.get().mapValues { "${it.value}-linux-android" }
+        val triples = architectures.get()
         exec.exec {
             workingDir(repository)
             environment("CARGO_TARGET_DIR", cargoTarget.get().asFile.path)
