@@ -13,7 +13,7 @@ pub use windows::{hide, show};
 type Pixmap = (i32, i32, Vec<u8>);
 
 /// The logo reduced to what can be seen in a panel: a screen with an arrow in it,
-/// white on orange. The same as `data/uxcast-small.svg`.
+/// white on orange. The same as `data/uxcast-tray.svg`.
 fn icon(size: i32) -> Pixmap {
     const SAMPLES: i32 = 4;
     // Coordinates on a 24x24 grid
