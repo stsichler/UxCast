@@ -439,20 +439,13 @@ mod tests {
         let picture = device.picture((8, 8), &pixels).unwrap();
         let mut scaler = Scaler::new(&device, &picture, (8, 8), (16, 8), Zoom::Fit, 30).unwrap();
         let (format, height) = scaler.output_format(8);
+        use crate::media::native::screen::texture_desc;
         let frame = device
-            .texture(&D3D11_TEXTURE2D_DESC {
-                Width: 16,
-                Height: height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: format,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-                ..Default::default()
-            })
+            .texture(&texture_desc(
+                (16, height),
+                format,
+                D3D11_BIND_RENDER_TARGET,
+            ))
             .unwrap();
         scaler.blit(&device, &frame, 0).unwrap();
         let frame = device.read(&frame).unwrap();

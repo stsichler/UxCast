@@ -15,15 +15,12 @@ use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use aes::Aes128;
 use anyhow::{Context, Result, bail};
 use ctr::cipher::{KeyIvInit, StreamCipher};
-use sha2::{Digest, Sha512};
 
+use super::{Aes128Ctr, sha512_16};
 use crate::clock;
 use crate::media::{Codec, FRAME_BUFFER, VideoFrame, parameter_sets};
-
-type Aes128Ctr = ctr::Ctr128BE<Aes128>;
 
 const HEADER: usize = 128;
 const SEND_TIMEOUT: Duration = Duration::from_secs(3);
@@ -153,13 +150,7 @@ fn codec_payload(codec: Codec, record: &[u8], width: u32, height: u32) -> Result
 }
 
 fn video_cipher(session_key: &[u8; 16], id: u64) -> Aes128Ctr {
-    let derive = |label: &str| -> [u8; 16] {
-        let h = Sha512::new()
-            .chain_update(format!("{label}{id}"))
-            .chain_update(session_key)
-            .finalize();
-        h[..16].try_into().unwrap()
-    };
+    let derive = |label: &str| sha512_16(format!("{label}{id}").as_bytes(), session_key);
     let (key, iv) = (derive("AirPlayStreamKey"), derive("AirPlayStreamIV"));
     Aes128Ctr::new_from_slices(&key, &iv).expect("16-byte key and iv")
 }
@@ -189,12 +180,9 @@ fn codec_header(len: usize, ts: u64, width: u32, height: u32) -> [u8; HEADER] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hex::encode as hex;
     use std::io::Read;
     use std::net::{Ipv4Addr, TcpListener};
-
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
 
     // reference computed with Python hashlib / cryptography
     #[test]

@@ -57,7 +57,7 @@ fn describe(handle: Handle) -> Option<Window> {
     };
     let title = String::from_utf16_lossy(&title[..len.try_into().ok()?]);
     (!title.trim().is_empty()).then(|| Window {
-        id: format!("{handle:#x}"),
+        id: handle as u64,
         title,
         program: program(window).unwrap_or_default(),
     })

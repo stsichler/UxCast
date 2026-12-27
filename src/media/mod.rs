@@ -18,10 +18,10 @@
 pub mod alac;
 mod audio;
 pub mod bitstream;
+mod dump;
 #[cfg(gst)]
 mod gst;
 mod h264;
-#[cfg(any(test, not(gst)))]
 mod h265;
 #[cfg(windows)]
 mod monitors;
@@ -52,7 +52,8 @@ pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
 #[cfg(target_os = "linux")]
 pub use backend::list_sources;
 pub use backend::{Encoder, init};
-pub use bitstream::{Codec, parameter_sets, write_annex_b};
+pub use bitstream::{Codec, parameter_sets};
+pub use dump::Dump;
 #[cfg(windows)]
 pub use monitors::list_sources;
 pub use video::{

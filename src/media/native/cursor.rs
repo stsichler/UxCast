@@ -5,7 +5,7 @@
 //! are brought into one form: a picture to blend, and below it in the same
 //! texture one of bits to invert afterwards.
 
-use super::screen::Device;
+use super::screen::{Device, texture_desc};
 use super::shader::Shader;
 use anyhow::Result;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -37,20 +37,11 @@ fn texture(
     device: &Device,
     side: u32,
 ) -> Result<(ID3D11Texture2D, Option<ID3D11ShaderResourceView>)> {
-    let texture = device.texture(&D3D11_TEXTURE2D_DESC {
-        Width: side,
-        Height: side * 2,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        ..Default::default()
-    })?;
+    let texture = device.texture(&texture_desc(
+        (side, side * 2),
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        D3D11_BIND_SHADER_RESOURCE,
+    ))?;
     let view = device.shader_view(&texture)?;
     Ok((texture, view))
 }

@@ -22,8 +22,8 @@
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr::{self, NonNull};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -45,6 +45,7 @@ use x11rb::rust_connection::RustConnection;
 use super::x11;
 use super::x11part::{Rect, Tracker};
 use super::x11wire::{Opcodes, Refresh, Wire, poll};
+use crate::sync::lock;
 
 /// Make the element known to GStreamer.
 pub fn register() -> Result<(), glib::BoolError> {
@@ -640,10 +641,6 @@ fn unused(buffer: &gst::Buffer) -> bool {
 glib::wrapper! {
     pub struct X11Src(ObjectSubclass<imp::X11Src>)
         @extends gst_base::PushSrc, gst_base::BaseSrc, gst::Element, gst::Object;
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 mod imp {

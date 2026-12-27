@@ -20,6 +20,8 @@ use std::time::Duration;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 
+use crate::sync::lock;
+
 /// Reads averaged (3 s).
 const READS: usize = 32;
 /// Time between reads: no multiple of usual periods (5–25 ms).
@@ -79,7 +81,7 @@ impl OutputDelay {
 impl Drop for OutputDelay {
     fn drop(&mut self) {
         if let Some(s) = &self.shared {
-            *s.stop.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            *lock(&s.stop) = true;
             s.stopped.notify_all();
         }
         if let Some(thread) = self.thread.take() {
@@ -93,7 +95,7 @@ impl Shared {
     fn follow(&self, status: &Path, params: &Path) {
         let mut reads = [Duration::ZERO; READS];
         let mut count = 0;
-        let mut stop = self.stop.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stop = lock(&self.stop);
         loop {
             // Not while the device stands still
             if let Some(delay) = read_delay(status, params) {

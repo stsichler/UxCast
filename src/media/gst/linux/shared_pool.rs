@@ -116,7 +116,7 @@ mod imp {
 
     impl SharedPool {
         fn layout(&self) -> std::sync::MutexGuard<'_, Option<Layout>> {
-            self.layout.lock().unwrap_or_else(|e| e.into_inner())
+            crate::sync::lock(&self.layout)
         }
 
         fn buffer(&self, layout: Layout) -> anyhow::Result<gst::Buffer> {

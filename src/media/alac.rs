@@ -20,8 +20,8 @@ pub const CHANNELS: usize = 2;
 pub const SAMPLE_RATE: u32 = 44100;
 
 /// ALAC magic cookie for this format (as UxPlay uses for compression type 2).
-#[allow(dead_code)] // sent in SETUP (phase 5)
-pub const MAGIC_COOKIE: [u8; 36] = [
+#[cfg(all(test, gst))]
+const MAGIC_COOKIE: [u8; 36] = [
     0x00, 0x00, 0x00, 0x24, b'a', b'l', b'a', b'c', 0x00, 0x00, 0x00,
     0x00, // atom header, version
     0x00, 0x00, 0x01, 0x60, // frame length 352
@@ -404,7 +404,7 @@ mod tests {
             .downcast::<gst_app::AppSink>()
             .unwrap();
         // caps as in UxPlay's audio renderer (compression type 2)
-        let cookie: String = MAGIC_COOKIE.iter().map(|b| format!("{b:02x}")).collect();
+        let cookie = crate::hex::encode(&MAGIC_COOKIE);
         let caps = format!(
             "audio/x-alac,mpegversion=(int)4,channels=(int)2,rate=(int)44100,\
              stream-format=raw,codec_data=(buffer){cookie}"

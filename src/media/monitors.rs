@@ -89,9 +89,7 @@ impl Target {
             Part::Monitor(Choice::Named(name)) => find_monitor(name).map(Self::Monitor),
             Part::Window(Choice::Named(wanted)) => {
                 let all = windows_list::all();
-                let id = &sources::window(&all, wanted)?.id;
-                let handle = Handle::from_str_radix(id.trim_start_matches("0x"), 16)?;
-                Ok(Self::Window(handle))
+                Ok(Self::Window(sources::window(&all, wanted)?.id.try_into()?))
             }
             Part::Monitor(Choice::Ask) | Part::Window(Choice::Ask) => {
                 bail!("`ask` is for Wayland; `uxcast sources` lists monitors and windows")
@@ -164,11 +162,12 @@ mod tests {
         let (_, all) = list_sources().unwrap().unwrap();
         for w in &all {
             assert!(!w.title.is_empty(), "{w:?}");
-            let target = Target::find(&Part::Window(Choice::Named(w.id.clone()))).unwrap();
+            let target =
+                Target::find(&Part::Window(Choice::Named(format!("{:#x}", w.id)))).unwrap();
             let Target::Window(handle) = target else {
                 panic!("{target:?}");
             };
-            assert_eq!(format!("{handle:#x}"), w.id);
+            assert_eq!(handle as u64, w.id);
         }
         #[cfg(not(gst))]
         assert!(Target::Window(1).closed() && !Target::Monitor(None).closed());

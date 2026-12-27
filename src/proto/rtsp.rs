@@ -15,13 +15,12 @@ const MAX_BODY: usize = 1 << 20;
 pub struct Response {
     pub status: u16,
     pub reason: String,
-    pub headers: Vec<(String, String)>,
+    headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
 impl Response {
-    #[allow(dead_code)] // for later use (Audio-Latency, Connection)
-    pub fn header(&self, name: &str) -> Option<&str> {
+    fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -142,24 +141,22 @@ fn read_response(r: &mut impl BufRead) -> Result<Response> {
             .with_context(|| format!("bad header {l:?}"))?;
         headers.push((k.trim().to_string(), v.trim().to_string()));
     }
-    let len = match headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("Content-Length"))
-    {
-        Some((_, v)) => v.parse::<usize>().context("bad Content-Length")?,
+    let mut response = Response {
+        status,
+        reason,
+        headers,
+        body: Vec::new(),
+    };
+    let len = match response.header("Content-Length") {
+        Some(v) => v.parse::<usize>().context("bad Content-Length")?,
         None => 0,
     };
     if len > MAX_BODY {
         bail!("response body too large ({len} bytes)");
     }
-    let mut body = vec![0; len];
-    r.read_exact(&mut body)?;
-    Ok(Response {
-        status,
-        reason,
-        headers,
-        body,
-    })
+    response.body.resize(len, 0);
+    r.read_exact(&mut response.body)?;
+    Ok(response)
 }
 
 #[cfg(test)]

@@ -60,7 +60,7 @@ struct Newest(Mutex<VecDeque<Direct3D11CaptureFrame>>);
 
 impl Newest {
     fn lock(&self) -> MutexGuard<'_, VecDeque<Direct3D11CaptureFrame>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        crate::sync::lock(&self.0)
     }
 
     fn add(&self, frame: Direct3D11CaptureFrame) {

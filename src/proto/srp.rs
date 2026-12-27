@@ -142,6 +142,8 @@ mod tests {
         key
     }
 
+    use crate::hex;
+
     const USER: &str = "0A:1B:2C:3D:4E:5F";
 
     #[test]
@@ -154,10 +156,12 @@ mod tests {
         assert_eq!(good.session_key, server);
         assert_ne!(key("0043").session_key, server);
         // computed with Python
-        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-        assert_eq!(hex(&good.proof), "49dacdf9bd5dafe6bc346f7ff03147f06f580db2");
         assert_eq!(
-            hex(&good.expected_reply),
+            hex::encode(&good.proof),
+            "49dacdf9bd5dafe6bc346f7ff03147f06f580db2"
+        );
+        assert_eq!(
+            hex::encode(&good.expected_reply),
             "571dca77b012504deb3d87c737863d3b29baa9ec"
         );
     }

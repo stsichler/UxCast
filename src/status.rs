@@ -3,14 +3,19 @@
 //!
 //! With `--json` everything is on standard output, and standard input takes
 //! one line each: the answers to `ask_trust` (`yes` or `no`) and `ask_pin`,
-//! and `stop` while streaming. If it is closed, the cast ends: nobody
+//! and `stop` at any time. If it is closed, the cast ends: nobody
 //! should share the screen unnoticed because the other program has crashed.
+//! `stopped` only follows if the cast was streaming.
 
 use std::fmt;
 use std::io::Write;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, sync_channel};
 
 use serde::Serialize;
+
+use crate::sync::lock;
 
 static JSON: AtomicBool = AtomicBool::new(false);
 
@@ -21,6 +26,34 @@ pub fn use_json() {
 
 pub fn is_json() -> bool {
     JSON.load(Ordering::Relaxed)
+}
+
+/// Lines from standard input that wait for a question.
+static ANSWERS: Mutex<Option<Receiver<String>>> = Mutex::new(None);
+/// More of them are ignored: nobody asked.
+const MAX_ANSWERS: usize = 16;
+
+/// Read standard input from now on, for [`answer`]. Calls `stop` when it says so
+/// or is closed.
+pub fn listen(stop: fn()) {
+    let (sender, answers) = sync_channel(MAX_ANSWERS);
+    *lock(&ANSWERS) = Some(answers);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            match line {
+                Ok(line) if line.trim() != "stop" => {
+                    let _ = sender.try_send(line);
+                }
+                _ => break,
+            }
+        }
+        stop();
+    });
+}
+
+/// Wait for the answer to a question; `None` if there will be none.
+pub fn answer() -> Option<String> {
+    lock(&ANSWERS).as_ref()?.recv().ok()
 }
 
 /// Why a cast ends without an error.

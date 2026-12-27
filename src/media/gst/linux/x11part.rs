@@ -104,7 +104,7 @@ fn describe(x: &RustConnection, atoms: &Atoms, id: Window) -> Result<Option<sour
     let class = property(x, id, AtomEnum::WM_CLASS.into(), AtomEnum::STRING)?.value;
     let program = class.split(|&b| b == 0).nth(1).unwrap_or_default();
     Ok(Some(sources::Window {
-        id: format!("{id:#x}"),
+        id: id.into(),
         title: String::from_utf8_lossy(&title).into_owned(),
         program: String::from_utf8_lossy(program).into_owned(),
     }))

@@ -60,7 +60,7 @@ impl Blocks {
     }
 
     fn list(&self, class: usize) -> std::sync::MutexGuard<'_, Option<NonNull<Block>>> {
-        self.free[class].lock().unwrap_or_else(|e| e.into_inner())
+        crate::sync::lock(&self.free[class])
     }
 
     /// A block with room for `size` bytes after the header.

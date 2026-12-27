@@ -1,16 +1,15 @@
 //! Choosing a receiver, and `uxcast connect` (protocol test without media).
 
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
 use crate::discovery::{self, Receiver};
-use crate::proto::{Session, Target};
+use crate::proto::{Session, Target, udp_socket};
 use crate::trust;
 
 const SCAN_TIME: Duration = Duration::from_secs(3);
-const FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Find the receiver: `HOST:PORT`, a name from mDNS, or the only usable one.
 pub fn resolve(spec: Option<&str>) -> Result<Target> {
@@ -88,12 +87,7 @@ pub fn run(spec: Option<&str>, hold: f64, accept_new: bool) -> Result<()> {
     println!("paired, session set up");
     let mirror = session.setup_mirror()?;
     println!("mirror stream: data port {}", mirror.data_port);
-    let any = if session.peer_addr()?.is_ipv4() {
-        "0.0.0.0:0"
-    } else {
-        "[::]:0"
-    };
-    let control = UdpSocket::bind(any)?;
+    let control = udp_socket(session.peer_addr()?.ip())?;
     let audio = session.setup_audio(control.local_addr()?.port(), true)?;
     println!(
         "audio stream: data port {}, control port {}",
@@ -103,7 +97,8 @@ pub fn run(spec: Option<&str>, hold: f64, accept_new: bool) -> Result<()> {
     println!("recording, holding the session for {hold:.0} s");
     let end = Instant::now() + Duration::from_secs_f64(hold.max(0.0));
     while Instant::now() < end {
-        std::thread::sleep(FEEDBACK_INTERVAL.min(end.saturating_duration_since(Instant::now())));
+        let left = end.saturating_duration_since(Instant::now());
+        std::thread::sleep(Session::FEEDBACK_INTERVAL.min(left));
         session.feedback()?;
     }
     let timing = session.timing_requests();

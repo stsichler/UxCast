@@ -20,6 +20,7 @@ use super::outputs;
 use super::window_crop::WINDOW as CROP;
 use crate::media::gst::pace;
 use crate::media::sources::{Choice, Part};
+use crate::sync::lock;
 
 /// Screen-sized buffers to ask the compositor for. By default it allocates
 /// 16 (over 400 MB on a high-resolution laptop screen).
@@ -72,9 +73,8 @@ impl ScreenCast {
     /// arrive then, and no error either; or the stream fails just before.
     pub fn closed(&self, wait: Duration) -> bool {
         let (flag, changed) = &*self.closed;
-        let flag = flag.lock().unwrap_or_else(PoisonError::into_inner);
         let (flag, _) = changed
-            .wait_timeout_while(flag, wait, |closed| !*closed)
+            .wait_timeout_while(lock(flag), wait, |closed| !*closed)
             .unwrap_or_else(PoisonError::into_inner);
         *flag
     }
@@ -92,7 +92,7 @@ impl ScreenCast {
     pub fn source(&self, fps: u32, gpu: bool) -> String {
         // Which screen it is stays unknown, so all have to fit
         let rates = outputs::refresh_rates().unwrap_or_default();
-        let limit = !rates.is_empty() && rates.iter().all(|&hz| pace::fits(hz, fps));
+        let limit = !rates.is_empty() && rates.iter().all(|&hz| pace::refreshes(hz, fps).is_some());
         let crop = if self.window {
             format!(" ! videocrop name={CROP}")
         } else {
@@ -117,7 +117,7 @@ fn watch(mut signal: SignalIterator<'static>) -> Arc<Closed> {
     std::thread::spawn(move || {
         // `None`: the connection to the desktop is gone
         signal.next();
-        *flag.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *lock(&flag.0) = true;
         flag.1.notify_all();
     });
     closed

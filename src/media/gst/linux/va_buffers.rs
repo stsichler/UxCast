@@ -92,7 +92,7 @@ impl Pool {
 }
 
 fn pool() -> std::sync::MutexGuard<'static, Pool> {
-    POOL.lock().unwrap_or_else(|e| e.into_inner())
+    crate::sync::lock(&POOL)
 }
 
 type CreateBuffer = unsafe extern "C" fn(
