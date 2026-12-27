@@ -17,8 +17,6 @@
         <item>Fill (cuts off edges)</item>
         <item>Stretch (distorts)</item>
     </string-array>
-    <string name="not_found">%s was not found</string>
-    <string name="searching">Searching for %s …</string>
     <string name="sound">Send sound</string>
     <string name="start">Start streaming</string>
     <string name="stop">Stop</string>

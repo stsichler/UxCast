@@ -10,6 +10,8 @@ data class State(
     /** The key to trust. */
     val key: String = "",
     val receiver: String = "",
+    /** The receiver gets pictures. */
+    val streaming: Boolean = false,
 ) {
     enum class Question { NONE, TRUST, PIN }
 
@@ -19,6 +21,7 @@ data class State(
         putString("question", question.name)
         putString("key", key)
         putString("receiver", receiver)
+        putBoolean("streaming", streaming)
     }
 
     companion object {
@@ -28,6 +31,7 @@ data class State(
             Question.valueOf(b.getString("question", Question.NONE.name)),
             b.getString("key", ""),
             b.getString("receiver", ""),
+            b.getBoolean("streaming"),
         )
     }
 }

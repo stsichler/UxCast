@@ -15,8 +15,6 @@
         <item>Ausfüllen (schneidet Ränder ab)</item>
         <item>Strecken (verzerrt)</item>
     </string-array>
-    <string name="not_found">%s wurde nicht gefunden</string>
-    <string name="searching">Suche %s …</string>
     <string name="sound">Ton übertragen</string>
     <string name="start">Übertragung starten</string>
     <string name="stop">Stoppen</string>

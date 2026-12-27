@@ -15,7 +15,7 @@ import android.os.RemoteException
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
-/** The tile in the quick settings: casts to the last receiver, or stops. */
+/** The tile in the quick settings: asks for the receiver in [TileActivity], or stops. */
 class CastTile : TileService() {
     private var service: Messenger? = null
     private var running = false
@@ -23,7 +23,10 @@ class CastTile : TileService() {
 
     private val replies = Messenger(
         Handler(Looper.getMainLooper()) { message ->
-            if (message.what == CastService.MESSAGE_STATE) show(State.from(message.data).running)
+            if (message.what == CastService.MESSAGE_STATE) {
+                val state = State.from(message.data)
+                show(state.running, state.receiver)
+            }
             true
         }
     )
@@ -69,9 +72,7 @@ class CastTile : TileService() {
     /** Android asks each time whether the screen may be captured, and only a window can do that. */
     @SuppressLint("StartActivityAndCollapseDeprecated") // the successor needs Android 14
     private fun start() {
-        val intent = Intent(this, MainActivity::class.java)
-            .setAction(MainActivity.ACTION_START)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = Intent(this, TileActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT >= 34) {
             startActivityAndCollapse(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE))
         } else {
@@ -101,10 +102,12 @@ class CastTile : TileService() {
         }
     }
 
-    private fun show(running: Boolean) {
+    private fun show(running: Boolean, receiver: String = "") {
         this.running = running
         val tile = qsTile ?: return
         tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        // Like the one of the Wi-Fi, which shows the network
+        tile.label = receiver.ifEmpty { getString(R.string.app_name) }
         tile.updateTile()
     }
 }

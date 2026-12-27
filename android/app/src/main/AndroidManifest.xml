@@ -26,6 +26,15 @@
             </intent-filter>
         </activity>
 
+        <!-- In its own task, so that the current app stays behind it -->
+        <activity
+            android:name=".TileActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Tile" />
+
         <!-- In its own process: the Rust part casts once per process -->
         <service
             android:name=".CastService"

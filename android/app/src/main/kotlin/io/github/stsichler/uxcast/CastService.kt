@@ -45,6 +45,7 @@ class CastService : Service() {
     /** The window and the tile, if they are there. */
     private val windows = mutableSetOf<Messenger>()
     private var state = State("", running = true)
+    private var receiver = ""
     private var streaming = false
     private var stopping = false
 
@@ -72,8 +73,8 @@ class CastService : Service() {
     }
 
     private fun start(intent: Intent) {
-        val receiver = intent.getStringExtra(EXTRA_RECEIVER).orEmpty()
-        state = State(getString(R.string.connecting, receiver), running = true)
+        receiver = intent.getStringExtra(EXTRA_RECEIVER).orEmpty()
+        state = State(getString(R.string.connecting, receiver), running = true, receiver = receiver)
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.channel), NotificationManager.IMPORTANCE_LOW)
@@ -215,20 +216,15 @@ class CastService : Service() {
     }
 
     private fun onEvent(event: JSONObject) {
-        val receiver = event.optString("receiver")
         when (event.optString("event")) {
-            "ask_trust" -> show(
-                state.copy(
-                    question = State.Question.TRUST,
-                    key = event.optString("key"),
-                    receiver = receiver,
-                )
-            )
-            "ask_pin" -> show(state.copy(question = State.Question.PIN, receiver = receiver))
+            // For an address this has the name that the receiver tells
+            "connecting" -> receiver = event.optString("receiver", receiver)
+            "ask_trust" -> show(state.copy(question = State.Question.TRUST, key = event.optString("key")))
+            "ask_pin" -> show(state.copy(question = State.Question.PIN))
             "video" -> codec = event.optString("codec")
             "streaming" -> {
                 streaming = true
-                if (!stopping) show(State(getString(R.string.streaming, codec), running = true))
+                if (!stopping) show(State(getString(R.string.streaming, codec), running = true, streaming = true))
             }
             "stopping" -> show(State(getString(R.string.stopping), running = true))
             "stopped" -> {
@@ -298,10 +294,10 @@ class CastService : Service() {
 
     private fun show(new: State) {
         if (finished) return
-        state = new
+        state = new.copy(receiver = receiver)
         windows.removeAll { window ->
             try {
-                window.send(Message.obtain(null, MESSAGE_STATE).apply { data = new.toBundle() })
+                window.send(Message.obtain(null, MESSAGE_STATE).apply { data = state.toBundle() })
                 false
             } catch (_: RemoteException) {
                 true

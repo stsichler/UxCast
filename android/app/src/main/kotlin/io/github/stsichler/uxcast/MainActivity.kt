@@ -17,10 +17,10 @@ import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
 import android.text.InputType
-import android.view.View
-import android.widget.AdapterView
 import android.text.method.LinkMovementMethod
 import android.text.util.Linkify
+import android.view.View
+import android.widget.AdapterView
 import android.widget.Button
 import android.widget.EditText
 import android.widget.PopupMenu
@@ -29,7 +29,7 @@ import android.widget.Switch
 import android.widget.TextView
 
 /** Asks for the receiver, starts and stops [CastService] and shows what it does. */
-class MainActivity : Activity() {
+open class MainActivity : Activity() {
     private lateinit var chooser: Spinner
     private lateinit var address: EditText
     private lateinit var sound: Switch
@@ -43,11 +43,7 @@ class MainActivity : Activity() {
     /** Opened from the menu. */
     private var menuDialog: AlertDialog? = null
 
-    /** The tile was tapped: start as soon as the receiver is found. */
-    private var startWanted = false
-    private val handler = Handler(Looper.getMainLooper())
-
-    private val settings get() = getPreferences(MODE_PRIVATE)
+    private val settings get() = getSharedPreferences("MainActivity", MODE_PRIVATE)
     private lateinit var receivers: Receivers
 
     /** Names of the receivers that [chooser] offers, before the last item: an address. */
@@ -113,32 +109,6 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         }
-        // Not again when Android restores the window
-        if (saved == null) onNewIntent(intent)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        if (intent.action != ACTION_START || state.running) return
-        startWanted = true
-        chosen?.let { status.text = getString(R.string.searching, it) }
-        handler.removeCallbacks(giveUp)
-        handler.postDelayed(giveUp, SEARCH_LIMIT)
-        startIfFound()
-    }
-
-    private fun startIfFound() {
-        val found = if (chosen == null) receiver().isNotEmpty() else chosen in names
-        if (!startWanted || !found) return
-        startWanted = false
-        status.setText(R.string.ready)
-        ask()
-    }
-
-    private val giveUp = Runnable {
-        if (!startWanted) return@Runnable
-        startWanted = false
-        status.text = getString(R.string.not_found, chosen ?: getString(R.string.receiver))
     }
 
     private fun showMenu(button: View) {
@@ -188,11 +158,9 @@ class MainActivity : Activity() {
         val usable = names.indexOf(chosen).takeIf { it >= 0 }
             ?: all.indexOfFirst { it.open }.takeIf { it >= 0 && chosen == null && address.text.isEmpty() }
         chooser.setSelection(usable ?: names.size)
-        startIfFound()
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(giveUp)
         dialog?.dismiss()
         menuDialog?.dismiss()
         unbindService(connection)
@@ -261,7 +229,7 @@ class MainActivity : Activity() {
         startService(Intent(this, CastService::class.java).setAction(CastService.ACTION_STOP))
     }
 
-    private fun show(new: State) {
+    protected open fun show(new: State) {
         val asked = state.question
         state = new
         status.text = new.text
@@ -309,16 +277,11 @@ class MainActivity : Activity() {
         }
     }
 
-    companion object {
-        /** From the tile: cast to the last receiver. */
-        const val ACTION_START = "start"
-
-        /** For the search after [ACTION_START], in ms. */
-        private const val SEARCH_LIMIT = 8000L
-        private const val RECEIVER = "receiver"
-        private const val ADDRESS = "address"
-        private const val SOUND = "sound"
-        private const val REQUEST_CAPTURE = 1
-        private const val REQUEST_SOUND = 2
+    private companion object {
+        const val RECEIVER = "receiver"
+        const val ADDRESS = "address"
+        const val SOUND = "sound"
+        const val REQUEST_CAPTURE = 1
+        const val REQUEST_SOUND = 2
     }
 }
