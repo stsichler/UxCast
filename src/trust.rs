@@ -303,7 +303,7 @@ fn for_comparison(key: &Key) -> String {
 }
 
 /// Names ignore case, so that "tv" cannot pose as "TV".
-fn same_name(a: &str, b: &str) -> bool {
+pub fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 

@@ -49,7 +49,7 @@ pub fn resolve(spec: Option<&str>) -> Result<Target> {
 }
 
 fn is_named(r: &Receiver, name: &str) -> bool {
-    r.name.eq_ignore_ascii_case(name)
+    crate::trust::same_name(&r.name, name)
 }
 
 /// Whether all is known that [`target`] needs. The services and addresses of a
@@ -110,6 +110,16 @@ pub fn run(spec: Option<&str>, hold: f64, accept_new: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_ignore_case_beyond_ascii_too() {
+        let r = Receiver {
+            name: "KÜCHE".into(),
+            ..Default::default()
+        };
+        assert!(is_named(&r, "küche"));
+        assert!(!is_named(&r, "kuche"));
+    }
 
     #[test]
     fn a_receiver_is_complete_with_airplay_and_ipv4() {
