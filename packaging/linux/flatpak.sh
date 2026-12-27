@@ -22,6 +22,15 @@ install -Dm644 -t "$share/applications" "$data/$id.desktop"
 install -Dm644 -t "$share/metainfo" "$data/$id.metainfo.xml"
 install -Dm644 "$data/uxcast.svg" "$share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 -t "$share/licenses/$id" "$licenses"/*
+# `flatpak list` takes version and description only from such a catalog
+sed -i "s|^</component>|  <releases><release version=\"$version\" date=\"$(date -u +%F)\"/></releases>\n&|" \
+    "$share/metainfo/$id.metainfo.xml"
+mkdir -p "$share/app-info/xmls"
+{
+    echo '<components version="0.8">'
+    sed 1d "$share/metainfo/$id.metainfo.xml" # without <?xml ...?>
+    echo '</components>'
+} | gzip -9n >"$share/app-info/xmls/$id.xml.gz"
 
 finish=(
     --command=uxcast-gui
