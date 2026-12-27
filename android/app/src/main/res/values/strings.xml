@@ -5,12 +5,20 @@
     <string name="address_hint" translatable="false">HOST:PORT</string>
     <string name="enter_address">Enter address …</string>
     <string name="not_open">%s (UxPlay needs option -open)</string>
-    <string name="zoom">Shape of the picture</string>
+    <string name="menu">Menu</string>
+    <string name="settings">Settings</string>
+    <string name="about">About UxCast</string>
+    <string name="about_text">Streams the screen and the sound to UxPlay.\n\nhttps://github.com/stsichler/UxCast</string>
+    <string name="close">Close</string>
+    <string name="fps">Frames per second</string>
+    <string name="zoom">Scaling</string>
     <string-array name="zoom">
-        <item>Whole screen, black bars</item>
-        <item>Fill, cut off edges</item>
-        <item>Fill, distorted</item>
+        <item>Fit (black bars)</item>
+        <item>Fill (cuts off edges)</item>
+        <item>Stretch (distorts)</item>
     </string-array>
+    <string name="not_found">%s was not found</string>
+    <string name="searching">Searching for %s …</string>
     <string name="sound">Send sound</string>
     <string name="start">Start streaming</string>
     <string name="stop">Stop</string>

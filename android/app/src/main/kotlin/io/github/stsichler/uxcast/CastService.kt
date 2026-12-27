@@ -42,8 +42,8 @@ class CastService : Service() {
     private val handler = Handler(Looper.getMainLooper(), ::onMessage)
     private val messenger = Messenger(handler)
 
-    /** The window, if there is one. */
-    private var window: Messenger? = null
+    /** The window and the tile, if they are there. */
+    private val windows = mutableSetOf<Messenger>()
     private var state = State("", running = true)
     private var streaming = false
     private var stopping = false
@@ -115,16 +115,23 @@ class CastService : Service() {
         Os.setenv(Native.SERVICES, intent.getStringExtra(EXTRA_SERVICES) ?: "[]", true)
         val sound = intent.getBooleanExtra(EXTRA_SOUND, false) &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val arguments = listOf("cast", "--json", "--zoom", intent.getStringExtra(EXTRA_ZOOM) ?: "fit") +
-            (if (sound) emptyList() else listOf("--no-audio")) +
-            listOf("--", receiver)
-        if (sound) {
+        // Each extra has the name of its option
+        val settings = Setting.entries.associate { it to intent.getStringExtra(it.option).orEmpty() }
+        val delay = if (sound) SoundDelay(projection) else null
+        if (delay != null) {
             val (samples, pipe) = ParcelFileDescriptor.createPipe()
             Os.setenv(Native.SOUND, samples.detachFd().toString(), true)
-            thread(name = "sound", isDaemon = true) { Sound(projection).run(pipe) }
+            thread(name = "sound", isDaemon = true) { Sound(projection, delay).run(pipe) }
+            thread(name = "delay", isDaemon = true) { delay.run() }
         }
-        Os.setenv(Native.ARGUMENTS, arguments.joinToString("\n"), true)
         thread(name = "cast") {
+            // Everything is played later by what the sound comes late
+            val late = delay?.run { first().coerceAtLeast(0) / 1_000_000 }
+            val arguments = listOf("cast", "--json") +
+                settings.flatMap { (setting, value) -> listOf("--${setting.option}", value) } +
+                (if (late != null) listOf("--latency", "${NETWORK_RESERVE + late}") else listOf("--no-audio")) +
+                listOf("--", receiver)
+            Os.setenv(Native.ARGUMENTS, arguments.joinToString("\n"), true)
             Native.run()
             closeOutput()
         }
@@ -240,9 +247,11 @@ class CastService : Service() {
     private fun onMessage(message: Message): Boolean {
         when (message.what) {
             MESSAGE_WINDOW -> {
-                window = message.replyTo
+                windows.add(message.replyTo)
                 show(state)
             }
+            MESSAGE_WINDOW_GONE -> windows.remove(message.replyTo)
+            MESSAGE_STOP -> stopCast()
             MESSAGE_ANSWER -> {
                 show(state.copy(question = State.Question.NONE))
                 send(message.data.getString(EXTRA_ANSWER).orEmpty())
@@ -290,10 +299,13 @@ class CastService : Service() {
     private fun show(new: State) {
         if (finished) return
         state = new
-        try {
-            window?.send(Message.obtain(null, MESSAGE_STATE).apply { data = new.toBundle() })
-        } catch (_: RemoteException) {
-            window = null
+        windows.removeAll { window ->
+            try {
+                window.send(Message.obtain(null, MESSAGE_STATE).apply { data = new.toBundle() })
+                false
+            } catch (_: RemoteException) {
+                true
+            }
         }
         if (new.running) {
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
@@ -328,6 +340,9 @@ class CastService : Service() {
         private const val CHANNEL = "cast"
         private const val NOTIFICATION = 1
 
+        /** In ms; the default of `--latency`. */
+        private const val NETWORK_RESERVE = 100
+
         const val ACTION_STOP = "stop"
         const val EXTRA_RECEIVER = "receiver"
         const val EXTRA_PERMISSION = "permission"
@@ -335,8 +350,6 @@ class CastService : Service() {
         /** The receivers found, for [Native.SERVICES]. */
         const val EXTRA_SERVICES = "services"
 
-        /** For `--zoom`. */
-        const val EXTRA_ZOOM = "zoom"
         const val EXTRA_SOUND = "sound"
         const val EXTRA_ANSWER = "answer"
 
@@ -348,5 +361,9 @@ class CastService : Service() {
 
         /** To the window. */
         const val MESSAGE_STATE = 3
+
+        /** From the window: do not tell the state any more. */
+        const val MESSAGE_WINDOW_GONE = 4
+        const val MESSAGE_STOP = 5
     }
 }

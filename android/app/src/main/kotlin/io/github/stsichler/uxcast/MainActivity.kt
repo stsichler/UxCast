@@ -19,9 +19,11 @@ import android.os.RemoteException
 import android.text.InputType
 import android.view.View
 import android.widget.AdapterView
-import android.widget.ArrayAdapter
+import android.text.method.LinkMovementMethod
+import android.text.util.Linkify
 import android.widget.Button
 import android.widget.EditText
+import android.widget.PopupMenu
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
@@ -30,7 +32,6 @@ import android.widget.TextView
 class MainActivity : Activity() {
     private lateinit var chooser: Spinner
     private lateinit var address: EditText
-    private lateinit var zoom: Spinner
     private lateinit var sound: Switch
     private lateinit var button: Button
     private lateinit var status: TextView
@@ -39,6 +40,14 @@ class MainActivity : Activity() {
     private var state = State("", running = false)
     private var dialog: AlertDialog? = null
 
+    /** Opened from the menu. */
+    private var menuDialog: AlertDialog? = null
+
+    /** The tile was tapped: start as soon as the receiver is found. */
+    private var startWanted = false
+    private val handler = Handler(Looper.getMainLooper())
+
+    private val settings get() = getPreferences(MODE_PRIVATE)
     private lateinit var receivers: Receivers
 
     /** Names of the receivers that [chooser] offers, before the last item: an address. */
@@ -77,15 +86,12 @@ class MainActivity : Activity() {
         setContentView(R.layout.main)
         chooser = findViewById(R.id.receiver)
         address = findViewById(R.id.address)
-        zoom = findViewById(R.id.zoom)
         sound = findViewById(R.id.sound)
         button = findViewById(R.id.button)
         status = findViewById(R.id.status)
-        val settings = getPreferences(MODE_PRIVATE)
+        findViewById<View>(R.id.menu).setOnClickListener(::showMenu)
         chosen = settings.getString(RECEIVER, null)
         address.setText(settings.getString(ADDRESS, ""))
-        zoom.adapter = items(resources.getStringArray(R.array.zoom).asList())
-        zoom.setSelection(ZOOM_VALUES.indexOf(settings.getString(ZOOM, null)).coerceAtLeast(0))
         sound.isChecked = settings.getBoolean(SOUND, true)
         receivers = Receivers(this, ::showReceivers)
         showReceivers()
@@ -107,6 +113,60 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         }
+        // Not again when Android restores the window
+        if (saved == null) onNewIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action != ACTION_START || state.running) return
+        startWanted = true
+        chosen?.let { status.text = getString(R.string.searching, it) }
+        handler.removeCallbacks(giveUp)
+        handler.postDelayed(giveUp, SEARCH_LIMIT)
+        startIfFound()
+    }
+
+    private fun startIfFound() {
+        val found = if (chosen == null) receiver().isNotEmpty() else chosen in names
+        if (!startWanted || !found) return
+        startWanted = false
+        status.setText(R.string.ready)
+        ask()
+    }
+
+    private val giveUp = Runnable {
+        if (!startWanted) return@Runnable
+        startWanted = false
+        status.text = getString(R.string.not_found, chosen ?: getString(R.string.receiver))
+    }
+
+    private fun showMenu(button: View) {
+        val menu = PopupMenu(this, button)
+        menu.inflate(R.menu.main)
+        menu.setOnMenuItemClickListener { item ->
+            menuDialog = when (item.itemId) {
+                R.id.settings -> Setting.showDialog(this, settings)
+                else -> showAbout()
+            }
+            true
+        }
+        menu.show()
+    }
+
+    private fun showAbout(): AlertDialog {
+        val version = packageManager.getPackageInfo(packageName, 0).versionName
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("${getString(R.string.app_name)} $version")
+            .setMessage(R.string.about_text)
+            .setPositiveButton(R.string.close, null)
+            .show()
+        dialog.findViewById<TextView>(android.R.id.message).apply {
+            autoLinkMask = Linkify.WEB_URLS
+            movementMethod = LinkMovementMethod.getInstance()
+            setText(R.string.about_text)
+        }
+        return dialog
     }
 
     override fun onStart() {
@@ -119,24 +179,22 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
-    private fun items(texts: List<String>) =
-        ArrayAdapter(this, android.R.layout.simple_spinner_item, texts).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-
     private fun showReceivers() {
         val all = receivers.all
         val texts = all.map { if (it.open) it.name else getString(R.string.not_open, it.name) }
         names = all.map { it.name }
-        chooser.adapter = items(texts + getString(R.string.enter_address))
+        chooser.adapter = choices(this, texts + getString(R.string.enter_address))
         // An unknown one may still be found
         val usable = names.indexOf(chosen).takeIf { it >= 0 }
             ?: all.indexOfFirst { it.open }.takeIf { it >= 0 && chosen == null && address.text.isEmpty() }
         chooser.setSelection(usable ?: names.size)
+        startIfFound()
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(giveUp)
         dialog?.dismiss()
+        menuDialog?.dismiss()
         unbindService(connection)
         super.onDestroy()
     }
@@ -155,10 +213,9 @@ class MainActivity : Activity() {
             address.requestFocus()
             return
         }
-        getPreferences(MODE_PRIVATE).edit()
+        settings.edit()
             .putString(RECEIVER, names.getOrNull(chooser.selectedItemPosition))
             .putString(ADDRESS, address.text.toString().trim())
-            .putString(ZOOM, ZOOM_VALUES[zoom.selectedItemPosition])
             .putBoolean(SOUND, sound.isChecked)
             .apply()
         val permission = Manifest.permission.RECORD_AUDIO
@@ -194,9 +251,9 @@ class MainActivity : Activity() {
         val intent = Intent(this, CastService::class.java)
             .putExtra(CastService.EXTRA_RECEIVER, receiver())
             .putExtra(CastService.EXTRA_SERVICES, receivers.toJson())
-            .putExtra(CastService.EXTRA_ZOOM, ZOOM_VALUES[zoom.selectedItemPosition])
             .putExtra(CastService.EXTRA_SOUND, sound.isChecked)
             .putExtra(CastService.EXTRA_PERMISSION, data)
+        for (setting in Setting.entries) intent.putExtra(setting.option, setting.get(settings))
         startForegroundService(intent)
     }
 
@@ -208,8 +265,9 @@ class MainActivity : Activity() {
         val asked = state.question
         state = new
         status.text = new.text
-        for (view in listOf(chooser, address, zoom, sound)) view.isEnabled = !new.running
+        for (view in listOf(chooser, address, sound)) view.isEnabled = !new.running
         button.setText(if (new.running) R.string.stop else R.string.start)
+        button.isActivated = new.running
         if (new.question == asked && dialog?.isShowing == true) return
         dialog?.dismiss()
         dialog = when (new.question) {
@@ -251,15 +309,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private companion object {
-        const val RECEIVER = "receiver"
-        const val ADDRESS = "address"
-        const val ZOOM = "zoom"
-        const val SOUND = "sound"
-        const val REQUEST_CAPTURE = 1
-        const val REQUEST_SOUND = 2
+    companion object {
+        /** From the tile: cast to the last receiver. */
+        const val ACTION_START = "start"
 
-        /** For `--zoom`, in the order of the texts. */
-        val ZOOM_VALUES = listOf("fit", "fill", "stretch")
+        /** For the search after [ACTION_START], in ms. */
+        private const val SEARCH_LIMIT = 8000L
+        private const val RECEIVER = "receiver"
+        private const val ADDRESS = "address"
+        private const val SOUND = "sound"
+        private const val REQUEST_CAPTURE = 1
+        private const val REQUEST_SOUND = 2
     }
 }

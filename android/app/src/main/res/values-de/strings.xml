@@ -3,12 +3,20 @@
     <string name="receiver">Empfänger</string>
     <string name="enter_address">Adresse eingeben …</string>
     <string name="not_open">%s (UxPlay braucht die Option -open)</string>
-    <string name="zoom">Bildformat</string>
+    <string name="menu">Menü</string>
+    <string name="settings">Einstellungen</string>
+    <string name="about">Info zu UxCast</string>
+    <string name="about_text">Überträgt Bildschirm und Ton an UxPlay.\n\nhttps://github.com/stsichler/UxCast</string>
+    <string name="close">Schließen</string>
+    <string name="fps">Bilder pro Sekunde</string>
+    <string name="zoom">Skalierung</string>
     <string-array name="zoom">
-        <item>Ganzer Bildschirm, schwarze Balken</item>
-        <item>Füllen, Ränder abschneiden</item>
-        <item>Füllen, verzerrt</item>
+        <item>Einpassen (schwarze Balken)</item>
+        <item>Ausfüllen (schneidet Ränder ab)</item>
+        <item>Strecken (verzerrt)</item>
     </string-array>
+    <string name="not_found">%s wurde nicht gefunden</string>
+    <string name="searching">Suche %s …</string>
     <string name="sound">Ton übertragen</string>
     <string name="start">Übertragung starten</string>
     <string name="stop">Stoppen</string>

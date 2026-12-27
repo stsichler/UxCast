@@ -16,9 +16,9 @@ import java.nio.ByteOrder
 
 /**
  * Captures what apps play and writes it into a pipe: pieces of 10 ms, each after the time when its
- * first sample was played (8 bytes, nanoseconds). See `src/media/android/sound.rs`.
+ * first sample was heard (8 bytes, nanoseconds). See `src/media/android/sound.rs`.
  */
-class Sound(private val projection: MediaProjection) {
+class Sound(private val projection: MediaProjection, private val delay: SoundDelay) {
     /** Runs until the other end of the pipe is closed or the capture fails. */
     fun run(pipe: ParcelFileDescriptor) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -72,11 +72,12 @@ class Sound(private val projection: MediaProjection) {
             val size = record.read(samples, samples.capacity(), AudioRecord.READ_BLOCKING)
             if (size != samples.capacity()) throw IOException("AudioRecord returned $size")
             val known = record.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC)
-            val measured = if (known == AudioRecord.SUCCESS) {
+            val read = if (known == AudioRecord.SUCCESS) {
                 timestamp.nanoTime + (position - timestamp.framePosition) * SECOND / RATE
             } else {
                 System.nanoTime() - PIECE * SECOND / RATE
             }
+            val measured = read - delay.nanos
             // Follow the clock slowly: pieces are delivered in bursts
             val difference = measured - time
             time += if (difference in -JUMP..JUMP) difference / 32 else difference
