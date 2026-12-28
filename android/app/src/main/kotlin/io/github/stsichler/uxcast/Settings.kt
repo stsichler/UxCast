@@ -14,14 +14,19 @@ import android.widget.TextView
 /** Something to set, in the order of the dialog. The values are as `uxcast cast` takes them. */
 enum class Setting(val option: String, private val title: Int, private val values: List<String>, private val default: String) {
     FPS("fps", R.string.fps, listOf("30", "50", "60"), "30"),
-    ZOOM("zoom", R.string.zoom, listOf("fit", "fill", "stretch"), "fit");
+    ZOOM("zoom", R.string.zoom, listOf("fit", "fill", "stretch"), "fit"),
+    BITRATE("bitrate", R.string.bitrate, listOf("3000", "6000", "10000", "15000"), "6000"),
+
+    /** Without what the sound comes late, see [SoundDelay]. */
+    LATENCY("latency", R.string.latency, listOf("50", "100", "200", "400"), "100");
 
     fun get(preferences: SharedPreferences): String =
         preferences.getString(option, null)?.takeIf { it in values } ?: default
 
     private fun label(context: Context, value: String): String = when (this) {
-        FPS -> value
+        FPS, LATENCY -> value
         ZOOM -> context.resources.getStringArray(R.array.zoom)[values.indexOf(value)]
+        BITRATE -> "${value.toInt() / 1000}"
     }
 
     private fun addTo(rows: LinearLayout, preferences: SharedPreferences) {

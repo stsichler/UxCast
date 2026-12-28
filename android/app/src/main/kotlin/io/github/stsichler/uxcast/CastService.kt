@@ -127,10 +127,12 @@ class CastService : Service() {
         }
         thread(name = "cast") {
             // Everything is played later by what the sound comes late
-            val late = delay?.run { first().coerceAtLeast(0) / 1_000_000 }
+            val late = delay?.run { first().coerceAtLeast(0) / 1_000_000 } ?: 0
             val arguments = listOf("cast", "--json") +
-                settings.flatMap { (setting, value) -> listOf("--${setting.option}", value) } +
-                (if (late != null) listOf("--latency", "${NETWORK_RESERVE + late}") else listOf("--no-audio")) +
+                settings.flatMap { (setting, value) ->
+                    listOf("--${setting.option}", if (setting == Setting.LATENCY) "${value.toLong() + late}" else value)
+                } +
+                (if (delay == null) listOf("--no-audio") else emptyList()) +
                 listOf("--", receiver)
             Os.setenv(Native.ARGUMENTS, arguments.joinToString("\n"), true)
             Native.run()
@@ -335,9 +337,6 @@ class CastService : Service() {
         private const val TAG = "UxCast"
         private const val CHANNEL = "cast"
         private const val NOTIFICATION = 1
-
-        /** In ms; the default of `--latency`. */
-        private const val NETWORK_RESERVE = 100
 
         const val ACTION_STOP = "stop"
         const val EXTRA_RECEIVER = "receiver"

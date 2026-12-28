@@ -17,6 +17,8 @@
         <item>Fill (cuts off edges)</item>
         <item>Stretch (distorts)</item>
     </string-array>
+    <string name="bitrate">Bit rate (Mbit/s)</string>
+    <string name="latency">Latency (ms)</string>
     <string name="sound">Send sound</string>
     <string name="start">Start streaming</string>
     <string name="stop">Stop</string>
