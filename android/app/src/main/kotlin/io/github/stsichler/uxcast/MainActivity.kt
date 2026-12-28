@@ -118,6 +118,8 @@ open class MainActivity : Activity() {
     private fun showMenu(button: View) {
         val menu = PopupMenu(this, button)
         menu.inflate(R.menu.main)
+        // They count for the next cast, not for a running one
+        menu.menu.findItem(R.id.settings).isEnabled = !state.running
         menu.setOnMenuItemClickListener { item ->
             menuDialog = when (item.itemId) {
                 R.id.settings -> Setting.showDialog(this, settings)
@@ -237,6 +239,8 @@ open class MainActivity : Activity() {
 
     protected open fun show(new: State) {
         val asked = state.question
+        // The tile can start a cast while the settings are open
+        if (new.running && !state.running) menuDialog?.dismiss()
         state = new
         status.text = new.text
         for (view in listOf(chooser, address, sound)) view.isEnabled = !new.running

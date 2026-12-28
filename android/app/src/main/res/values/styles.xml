@@ -9,6 +9,7 @@
         <item name="android:textColorPrimary">@color/text</item>
         <item name="android:alertDialogTheme">@style/Dialog</item>
         <item name="android:popupMenuStyle">@style/Menu</item>
+        <item name="android:textAppearanceLargePopupMenu">@style/MenuText</item>
     </style>
 
     <!-- A small window over the current app -->
@@ -25,6 +26,10 @@
 
     <style name="Menu" parent="@android:style/Widget.Material.PopupMenu">
         <item name="android:popupBackground">@drawable/menu_background</item>
+    </style>
+
+    <style name="MenuText" parent="@android:style/TextAppearance.Material.Widget.PopupMenu.Large">
+        <item name="android:textColor">@color/menu_text</item>
     </style>
 
     <style name="DialogButton" parent="@android:style/Widget.Material.Button.Borderless.Colored">
