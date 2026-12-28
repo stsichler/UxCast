@@ -17,13 +17,13 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::core::Interface;
 
 use super::encoder::{self, Encoder, FineTicks, Found, Mft, Outlet};
-use super::frames::{Pool, Unit};
 use super::scale::Scaler;
 use super::screen::{self, Change, Device, Screen, TestPattern};
 use super::window::WindowCapture;
 use super::{Agile, ComThread, from_mf_time, join_within, mf_time};
 use crate::media::FRAME_BUFFER;
 use crate::media::bitstream::Codec;
+use crate::media::frames::{Pool, Unit};
 use crate::media::monitors::Target;
 use crate::media::screen_clock::{self, ScreenClock};
 use crate::media::video::{FIRST_FRAME_TIMEOUT, VideoConfig, VideoSource};

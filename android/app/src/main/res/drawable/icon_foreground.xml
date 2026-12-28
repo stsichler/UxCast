@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Like data/uxcast.svg, a little smaller to fit into a circle -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="192"
+    android:viewportHeight="192">
+    <group
+        android:pivotX="64"
+        android:pivotY="64"
+        android:scaleX=".9"
+        android:scaleY=".9"
+        android:translateX="29.5"
+        android:translateY="30">
+        <path
+            android:fillColor="#fff"
+            android:pathData="M103.5 77.5l16.5 12.5-16.5 12.5v-7.5c-12 0-20.5 5-26.5 16 0-17 11-27 26.5-27z"
+            android:strokeWidth="2"
+            android:strokeColor="#fff"
+            android:strokeLineJoin="round" />
+        <path
+            android:fillColor="#fff"
+            android:pathData="M43.5 57v22l20.5-11z"
+            android:strokeWidth="6"
+            android:strokeColor="#fff"
+            android:strokeLineJoin="round" />
+        <group>
+            <!-- Leaves a gap around the arrow -->
+            <clip-path android:pathData="M0 0H128V87.9L107.4 72.3A6.5 6.5 0 0 0 97 77.9C82 79.5 70.5 91 70.5 111V128H0z" />
+            <path
+                android:pathData="M38 41v-1.5a10 10 0 0 1 9-10l48.5-5.2a10.5 10.5 0 0 1 11.5 10.5v20.5a10.5 10.5 0 0 1-10.5 10.5H92"
+                android:strokeWidth="6.5"
+                android:strokeColor="#fff" />
+            <path
+                android:pathData="M25 41.5h58a9 9 0 0 1 9 9v35a9 9 0 0 1-9 9H25a9 9 0 0 1-9-9v-35a9 9 0 0 1 9-9z"
+                android:strokeWidth="6.5"
+                android:strokeColor="#fff" />
+        </group>
+    </group>
+</vector>

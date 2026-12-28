@@ -1,4 +1,4 @@
-//! Linux: libc, XDG directories.
+//! Linux: libc, XDG directories. Android shares most of it.
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read};
@@ -7,6 +7,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
+
+#[cfg(target_os = "android")]
+use libc::__errno as errno_location;
+#[cfg(target_os = "linux")]
+use libc::__errno_location as errno_location;
 
 /// The clock GStreamer's system clock uses: CLOCK_MONOTONIC.
 pub fn monotonic_time() -> Duration {
@@ -27,9 +32,9 @@ extern "C" fn on_signal(_: libc::c_int) {
     if let Some(pipe) = SIGNALS.get() {
         // SAFETY: one valid byte; the interrupted code finds its `errno` again
         unsafe {
-            let errno = *libc::__errno_location();
+            let errno = *errno_location();
             libc::write(pipe.as_raw_fd(), [0u8].as_ptr().cast(), 1);
-            *libc::__errno_location() = errno;
+            *errno_location() = errno;
         }
     }
 }
@@ -69,10 +74,12 @@ pub fn exit_now(code: i32) -> ! {
 }
 
 /// Identifies this machine; empty if unknown.
+#[cfg(target_os = "linux")]
 pub fn machine_id() -> Vec<u8> {
     std::fs::read("/etc/machine-id").unwrap_or_default()
 }
 
+#[cfg(target_os = "linux")]
 pub fn host_name() -> Option<String> {
     std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
 }
@@ -98,6 +105,7 @@ pub fn open_private(options: &mut OpenOptions, path: &Path) -> io::Result<File> 
 }
 
 /// Whether this is a Wayland session (X11 capture would only see XWayland).
+#[cfg(target_os = "linux")]
 pub fn is_wayland_session() -> bool {
     match std::env::var("XDG_SESSION_TYPE") {
         Ok(t) => t == "wayland",

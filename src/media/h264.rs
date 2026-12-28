@@ -234,7 +234,8 @@ impl BitWriter {
         let present = old.u(1)? == 1;
         // Format (5: not specified) and full range; Intel writes only these
         let format = if present { old.u(4)? } else { 0b1010 };
-        if present && old.u(1)? == 1 {
+        // All zero is reserved: Android's software encoder means nothing by it
+        if present && old.u(1)? == 1 && old.u(24)? != 0 {
             return Ok(false);
         }
         self.bit(true);
@@ -454,11 +455,12 @@ mod tests {
         assert_eq!(fix_sps(&fixed).unwrap(), None);
     }
 
-    /// Encoders of Media Foundation: Intel, Windows.
+    /// Encoders of Media Foundation (Intel, Windows) and of Android (software).
     #[test]
     fn describes_colours() {
         // Intel states the range, but no colours: 6 bits become 30. Windows
-        // states nothing: 1 bit becomes 30.
+        // states nothing: 1 bit becomes 30. Android states colours that are all
+        // zero: 30 bits stay 30.
         for (sps, old, format) in [
             (
                 "27640028ac2b403c0113f2e02810000003001000000303ce840016e300005b8d9bdef81b438654",
@@ -470,6 +472,7 @@ mod tests {
                 1,
                 0b110101,
             ),
+            ("6742c0298d680780227e5908000003003c2211a8", 30, 0b100001),
         ] {
             let sps = hex(sps);
             let fixed = fix_sps(&sps).unwrap().unwrap_or(sps);

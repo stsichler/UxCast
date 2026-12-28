@@ -90,8 +90,11 @@ impl MirrorSender {
             out.extend_from_slice(&codec_header(codec.len(), ts, self.width, self.height));
             out.extend_from_slice(codec);
         }
-        out.extend_from_slice(&frame_header(frame.data.len(), ts, frame.keyframe));
+        let filler = filler(frame.codec, frame.data.len());
+        let len = filler.len() + frame.data.len();
+        out.extend_from_slice(&frame_header(len, ts, frame.keyframe));
         let payload = out.len();
+        out.extend_from_slice(filler);
         out.extend_from_slice(&frame.data);
         self.cipher.apply_keystream(&mut out[payload..]);
         self.stream
@@ -147,6 +150,18 @@ fn codec_payload(codec: Codec, record: &[u8], width: u32, height: u32) -> Result
     e.extend_from_slice(b"hvcC");
     e.extend_from_slice(&hvcc);
     Ok(e)
+}
+
+/// What to send before the data of a frame. UxPlay (1.74) garbles payloads
+/// that are shorter than the rest of an AES block, up to 15 bytes, and some
+/// encoders need no more for a picture that stands still. An SEI message with
+/// filler makes them long enough, decoders ignore it.
+fn filler(codec: Codec, len: usize) -> &'static [u8] {
+    match codec {
+        _ if len >= 16 => &[],
+        Codec::H264 => b"\0\0\0\x0c\x06\x03\x08\xff\xff\xff\xff\xff\xff\xff\xff\x80",
+        Codec::H265 => b"\0\0\0\x0d\x4e\x01\x03\x08\xff\xff\xff\xff\xff\xff\xff\xff\x80",
+    }
 }
 
 fn video_cipher(session_key: &[u8; 16], id: u64) -> Aes128Ctr {
@@ -226,6 +241,19 @@ mod tests {
     }
 
     #[test]
+    fn tiny_frames_get_filler() {
+        assert!(filler(Codec::H264, 16).is_empty());
+        for (codec, sei) in [(Codec::H264, 6), (Codec::H265, 39)] {
+            let filler = filler(codec, 15);
+            assert!(filler.len() >= 16);
+            let nals: Vec<_> = crate::media::bitstream::nal_units(filler).collect();
+            assert_eq!(nals.len(), 1);
+            assert_eq!(nals[0].len() + 4, filler.len());
+            assert_eq!(codec.nal_type(nals[0][0]), sei);
+        }
+    }
+
+    #[test]
     fn no_heap_operations_while_sending() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -278,7 +306,9 @@ mod tests {
         drop(s);
         let mut all = Vec::new();
         rx.read_to_end(&mut all).unwrap();
-        assert_eq!(all.len(), 3 * HEADER + avcc.len() + 2 * 6);
+        let filler = filler(Codec::H264, 6);
+        let len = filler.len() + 6;
+        assert_eq!(all.len(), 3 * HEADER + avcc.len() + 2 * len);
         // codec packet, unencrypted
         assert_eq!(all[4..8], [1, 0, 0x16, 1]);
         assert_eq!(all[HEADER..HEADER + avcc.len()], avcc[..]);
@@ -286,11 +316,18 @@ mod tests {
         // keyframe, then frame: payloads decrypt with one continuous key stream
         let k = HEADER + avcc.len();
         assert_eq!(all[k + 4..k + 6], [0, 0x10]);
-        let f = k + HEADER + 6;
+        assert_eq!(all[k], len as u8);
+        let f = k + HEADER + len;
         assert_eq!(all[f + 4..f + 6], [0, 0]);
-        let mut payloads = [&all[k + HEADER..k + HEADER + 6], &all[f + HEADER..]].concat();
+        let mut payloads = [&all[k + HEADER..f], &all[f + HEADER..]].concat();
         video_cipher(&key, 42).apply_keystream(&mut payloads);
-        assert_eq!(payloads, [0, 0, 0, 2, 0x65, 0xaa, 0, 0, 0, 2, 0x41, 0xaa]);
+        let sent = [
+            filler,
+            &[0, 0, 0, 2, 0x65, 0xaa],
+            filler,
+            &[0, 0, 0, 2, 0x41, 0xaa],
+        ];
+        assert_eq!(payloads, sent.concat());
     }
 
     /// Parse like UxPlay (raop_rtp_mirror.c, codec packet with `hvc1`).

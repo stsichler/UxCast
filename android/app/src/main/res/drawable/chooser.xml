@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="?android:attr/colorControlHighlight">
+    <item android:drawable="@drawable/field" />
+    <item
+        android:width="24dp"
+        android:height="24dp"
+        android:drawable="@drawable/arrow_down"
+        android:end="14dp"
+        android:gravity="center_vertical|end" />
+</ripple>

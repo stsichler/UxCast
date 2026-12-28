@@ -30,6 +30,10 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libadwaita-1-dev
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Android
+        run: |
+          rustup target add aarch64-linux-android
+          cargo clippy --locked --all-targets --target aarch64-linux-android -- -D warnings
       - name: The GUI, with GTK and with Slint
         working-directory: gui
         run: |

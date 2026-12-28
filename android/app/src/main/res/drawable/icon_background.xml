@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Like data/uxcast.svg, whose 128 units are the 72 of 108 dp that are visible -->
+<vector xmlns:aapt="http://schemas.android.com/aapt"
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="192"
+    android:viewportHeight="192">
+    <path android:pathData="M0 0H192V192H0z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerColor="#ff840f"
+                android:endColor="#f53a05"
+                android:endX="138"
+                android:endY="160"
+                android:startColor="#ffcb0a"
+                android:startX="46"
+                android:startY="36"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+</vector>

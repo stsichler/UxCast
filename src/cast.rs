@@ -54,7 +54,8 @@ fn stop_for_program() {
     if CONNECTED.load(Ordering::Relaxed) {
         std::thread::sleep(START_TIMEOUT);
     }
-    if !STREAMING.load(Ordering::Relaxed) {
+    // The Android app ends its process itself, once it has told its window
+    if !STREAMING.load(Ordering::Relaxed) && cfg!(not(target_os = "android")) {
         os::exit_now(0);
     }
 }
