@@ -60,6 +60,13 @@
                 style="@style/Chooser"
                 android:contentDescription="@string/receiver" />
 
+            <TextView
+                android:id="@+id/hint"
+                style="@style/Label"
+                android:layout_marginTop="8dp"
+                android:text="@string/no_receivers"
+                android:visibility="gone" />
+
             <EditText
                 android:id="@+id/address"
                 style="@style/Field"

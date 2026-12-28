@@ -2,7 +2,7 @@
 <resources>
     <string name="receiver">Empfänger</string>
     <string name="enter_address">Adresse eingeben …</string>
-    <string name="not_open">%s (UxPlay braucht die Option -open)</string>
+    <string name="no_receivers">Noch keine Empfänger gefunden. Läuft UxPlay, und zwar mit -open?</string>
     <string name="menu">Menü</string>
     <string name="settings">Einstellungen</string>
     <string name="about">Info zu UxCast</string>

@@ -4,7 +4,7 @@
     <string name="receiver">Receiver</string>
     <string name="address_hint" translatable="false">HOST:PORT</string>
     <string name="enter_address">Enter address …</string>
-    <string name="not_open">%s (UxPlay needs option -open)</string>
+    <string name="no_receivers">No receivers found yet. Is UxPlay running, with -open?</string>
     <string name="menu">Menu</string>
     <string name="settings">Settings</string>
     <string name="about">About UxCast</string>

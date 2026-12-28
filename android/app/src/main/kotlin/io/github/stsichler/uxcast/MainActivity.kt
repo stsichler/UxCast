@@ -34,6 +34,7 @@ open class MainActivity : Activity() {
     private lateinit var address: EditText
     private lateinit var sound: Switch
     private lateinit var button: Button
+    private lateinit var hint: TextView
     private lateinit var status: TextView
 
     private var service: Messenger? = null
@@ -87,6 +88,7 @@ open class MainActivity : Activity() {
         address = findViewById(R.id.address)
         sound = findViewById(R.id.sound)
         button = findViewById(R.id.button)
+        hint = findViewById(R.id.hint)
         status = findViewById(R.id.status)
         findViewById<View>(R.id.menu).setOnClickListener(::showMenu)
         chosen = settings.getString(RECEIVER, null)
@@ -156,13 +158,13 @@ open class MainActivity : Activity() {
     }
 
     private fun showReceivers() {
-        val all = receivers.all
-        val texts = all.map { if (it.open) it.name else getString(R.string.not_open, it.name) }
-        names = all.map { it.name }
-        chooser.adapter = choices(this, texts + getString(R.string.enter_address))
+        // Others, such as a Mac, do not accept UxCast
+        names = receivers.all.filter { it.open }.map { it.name }
+        hint.visibility = if (names.isEmpty()) View.VISIBLE else View.GONE
+        chooser.adapter = choices(this, names + getString(R.string.enter_address))
         // An unknown one may still be found
         val usable = names.indexOf(chosen).takeIf { it >= 0 }
-            ?: all.indexOfFirst { it.open }.takeIf { it >= 0 && chosen == null && address.text.isEmpty() }
+            ?: names.indices.firstOrNull().takeIf { chosen == null && address.text.isEmpty() }
         if (usable != null) chosen = names[usable]
         shown = usable ?: names.size
         chooser.setSelection(shown)
