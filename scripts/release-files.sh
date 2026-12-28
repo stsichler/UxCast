@@ -25,10 +25,12 @@ if [ "$only" != source ]; then
 
     cargo deny --locked check licenses bans sources
     cargo deny --locked --manifest-path gui/Cargo.toml check licenses bans sources
+    cargo deny --locked --manifest-path android/native/Cargo.toml check --config "$PWD/deny.toml" licenses bans sources
 
     cp LICENSE "$std" "$out/"
     cargo about generate --locked --all-features --fail -o "$out/THIRD-PARTY-LICENSES.txt" about.hbs
     (cd gui && cargo about generate --locked --all-features --fail -o "../$out/THIRD-PARTY-LICENSES-gui.txt" about.hbs)
+    (cd android/native && cargo about generate --locked --fail -o "../../$out/THIRD-PARTY-LICENSES-android.txt" about.hbs)
 fi
 
 if [ "$only" != licenses ]; then
@@ -38,7 +40,7 @@ if [ "$only" != licenses ]; then
     git archive --prefix="$name/" "$tag" | tar -x -C "$tmp"
     (
         cd "$tmp/$name"
-        config=$(cargo vendor --locked --versioned-dirs --sync gui/Cargo.toml vendor)
+        config=$(cargo vendor --locked --versioned-dirs --sync gui/Cargo.toml --sync android/native/Cargo.toml vendor)
         mkdir -p .cargo
         printf '\n%s\n' "$config" >>.cargo/config.toml
     )

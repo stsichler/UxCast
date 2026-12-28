@@ -2,6 +2,13 @@ plugins {
     id("com.android.application")
 }
 
+// The version of the Rust part
+val version = Regex("""^version = "(\d+)\.(\d+)\.(\d+)"""", RegexOption.MULTILINE)
+    .find(rootProject.file("native/Cargo.toml").readText())!!.groupValues.drop(1).map(String::toInt)
+
+// Without a key the release version is not signed, see packaging/android/build.sh
+val keystore: String? = System.getenv("UXCAST_KEYSTORE")
+
 android {
     namespace = "io.github.stsichler.uxcast"
     compileSdk = 36
@@ -11,9 +18,22 @@ android {
         applicationId = "io.github.stsichler.uxcast"
         minSdk = 29 // the first that lets apps capture sound
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.2.1"
+        versionCode = version.fold(0) { code, part -> code * 100 + part }
+        versionName = version.joinToString(".")
     }
+
+    if (keystore != null) {
+        val key = signingConfigs.create("release") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("UXCAST_KEYSTORE_PASSWORD")
+            keyAlias = "uxcast"
+            keyPassword = storePassword
+        }
+        buildTypes.getByName("release").signingConfig = key
+    }
+
+    // License texts, in a folder "licenses"
+    providers.gradleProperty("texts").orNull?.let { sourceSets.getByName("main").assets.srcDir(it) }
 }
 
 // The Rust part, see ../native. The debug version also runs in emulators.

@@ -1,0 +1,15 @@
+UxCast contains the Rust packages below, under these licenses.
+UxCast itself: GPL-3.0-or-later, see LICENSE.
+The Rust standard library: see COPYRIGHT-library.html.
+The Kotlin standard library and annotations, Copyright JetBrains s.r.o. and
+Kotlin Programming Language contributors: Apache License 2.0, see below.
+{{#each licenses}}
+
+================================================================================
+{{{name}}}
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+--------------------------------------------------------------------------------
+{{{text}}}
+{{/each}}

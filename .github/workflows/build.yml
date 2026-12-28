@@ -50,7 +50,7 @@ jobs:
       - name: The tag must match the version in Cargo.toml
         if: github.ref_type == 'tag'
         run: |
-          for file in Cargo.toml gui/Cargo.toml; do
+          for file in Cargo.toml gui/Cargo.toml android/native/Cargo.toml; do
             version=$(cargo metadata --no-deps --format-version 1 --manifest-path $file | jq -r '.packages[0].version')
             [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::$file has version $version"; exit 1; }
           done
@@ -223,10 +223,44 @@ jobs:
           path: target/packages/*
           if-no-files-found: error
 
+  android:
+    name: Android
+    needs: licenses
+    runs-on: ubuntu-24.04
+    env:
+      NDK: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+          path: target/files
+      - run: rustup toolchain install stable --profile minimal -t aarch64-linux-android,armv7-linux-androideabi && rustup default stable
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK" >/dev/null
+      # Pull requests do not get the key: their package is not signed
+      - name: Package
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          UXCAST_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64 ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK
+          if [ -n "$KEYSTORE" ]; then
+            export UXCAST_KEYSTORE=$RUNNER_TEMP/uxcast.keystore
+            base64 -d <<<"$KEYSTORE" >"$UXCAST_KEYSTORE"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::a release needs the secret ANDROID_KEYSTORE"; exit 1
+          fi
+          packaging/android/build.sh target/files/*/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-android
+          path: target/packages/*
+          if-no-files-found: error
+
   release:
     name: Draft of the release
     if: github.ref_type == 'tag'
-    needs: [lint, licenses, source, linux, linux-install, flatpak, windows]
+    needs: [lint, licenses, source, linux, linux-install, flatpak, windows, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -20,6 +20,7 @@ allow = [
 ]
 exceptions = [
     { crate = "uxcast", allow = ["GPL-3.0-or-later"] },
+    { crate = "uxcast-android", allow = ["GPL-3.0-or-later"] },
 ]
 
 [bans]
