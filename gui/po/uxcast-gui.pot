@@ -150,6 +150,12 @@ msgstr ""
 msgid "Stretch (distorts)"
 msgstr ""
 
+msgid "Bit rate (Mbit/s)"
+msgstr ""
+
+msgid "Latency (ms)"
+msgstr ""
+
 msgid "Video encoder"
 msgstr ""
 

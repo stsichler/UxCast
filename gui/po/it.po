@@ -150,6 +150,12 @@ msgstr "Riempi (taglia i bordi)"
 msgid "Stretch (distorts)"
 msgstr "Allunga (deforma)"
 
+msgid "Bit rate (Mbit/s)"
+msgstr "Bitrate (Mbit/s)"
+
+msgid "Latency (ms)"
+msgstr "Latenza (ms)"
+
 msgid "Video encoder"
 msgstr "Codificatore video"
 

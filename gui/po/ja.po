@@ -150,6 +150,12 @@ msgstr "全面に表示 (端を切り取り)"
 msgid "Stretch (distorts)"
 msgstr "引き伸ばし (ゆがみあり)"
 
+msgid "Bit rate (Mbit/s)"
+msgstr "ビットレート (Mbit/s)"
+
+msgid "Latency (ms)"
+msgstr "遅延 (ms)"
+
 msgid "Video encoder"
 msgstr "動画エンコーダー"
 

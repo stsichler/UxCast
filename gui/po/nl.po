@@ -150,6 +150,12 @@ msgstr "Vullen (snijdt randen af)"
 msgid "Stretch (distorts)"
 msgstr "Uitrekken (vervormt)"
 
+msgid "Bit rate (Mbit/s)"
+msgstr "Bitsnelheid (Mbit/s)"
+
+msgid "Latency (ms)"
+msgstr "Vertraging (ms)"
+
 msgid "Video encoder"
 msgstr "Video-encoder"
 

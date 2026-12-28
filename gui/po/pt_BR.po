@@ -150,6 +150,12 @@ msgstr "Preencher (corta as bordas)"
 msgid "Stretch (distorts)"
 msgstr "Esticar (distorce)"
 
+msgid "Bit rate (Mbit/s)"
+msgstr "Taxa de bits (Mbit/s)"
+
+msgid "Latency (ms)"
+msgstr "Latência (ms)"
+
 msgid "Video encoder"
 msgstr "Codificador de vídeo"
 

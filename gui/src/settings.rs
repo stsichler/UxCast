@@ -17,6 +17,8 @@ const AUTO: &str = "auto";
 pub enum Setting {
     Fps,
     Zoom,
+    Bitrate,
+    Latency,
     Encoder,
 }
 
@@ -34,6 +36,8 @@ pub struct Choice {
 pub struct Settings {
     fps: String,
     zoom: String,
+    bitrate: String,
+    latency: String,
     encoder: String,
     #[serde(flatten)]
     others: Map<String, Value>,
@@ -44,6 +48,8 @@ impl Default for Settings {
         Self {
             fps: "30".into(),
             zoom: "fit".into(),
+            bitrate: "6000".into(),
+            latency: "100".into(),
             encoder: AUTO.into(),
             others: Map::new(),
         }
@@ -51,12 +57,20 @@ impl Default for Settings {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 3] = [Setting::Fps, Setting::Zoom, Setting::Encoder];
+    pub const ALL: [Setting; 5] = [
+        Setting::Fps,
+        Setting::Zoom,
+        Setting::Bitrate,
+        Setting::Latency,
+        Setting::Encoder,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Setting::Fps => tr("Frames per second"),
             Setting::Zoom => tr("Scaling"),
+            Setting::Bitrate => tr("Bit rate (Mbit/s)"),
+            Setting::Latency => tr("Latency (ms)"),
             Setting::Encoder => tr("Video encoder"),
         }
     }
@@ -74,6 +88,15 @@ impl Setting {
                 choice(tr("Fill (cuts off edges)"), "fill"),
                 choice(tr("Stretch (distorts)"), "stretch"),
             ],
+            Setting::Bitrate => [
+                ("3", "3000"),
+                ("6", "6000"),
+                ("10", "10000"),
+                ("15", "15000"),
+            ]
+            .map(|(label, value)| choice(label, value))
+            .into(),
+            Setting::Latency => ["50", "100", "200", "400"].map(|n| choice(n, n)).into(),
             Setting::Encoder => [choice(tr("Automatic"), AUTO)]
                 .into_iter()
                 .chain(encoders.iter().map(|e| choice(&e.label, &e.name)))
@@ -91,7 +114,8 @@ impl Settings {
     fn read(path: &Path) -> Self {
         let text = fs::read_to_string(path).unwrap_or_default();
         let mut read: Self = serde_json::from_str(&text).unwrap_or_default();
-        for setting in [Setting::Fps, Setting::Zoom] {
+        // An encoder may be gone only for now
+        for setting in Setting::ALL.into_iter().filter(|&s| s != Setting::Encoder) {
             let value = read.get(setting);
             if !setting.choices(&[]).iter().any(|c| c.value == value) {
                 let default = Self::default();
@@ -105,6 +129,8 @@ impl Settings {
         match setting {
             Setting::Fps => &self.fps,
             Setting::Zoom => &self.zoom,
+            Setting::Bitrate => &self.bitrate,
+            Setting::Latency => &self.latency,
             Setting::Encoder => &self.encoder,
         }
     }
@@ -113,6 +139,8 @@ impl Settings {
         *match setting {
             Setting::Fps => &mut self.fps,
             Setting::Zoom => &mut self.zoom,
+            Setting::Bitrate => &mut self.bitrate,
+            Setting::Latency => &mut self.latency,
             Setting::Encoder => &mut self.encoder,
         } = value.into();
     }
@@ -160,6 +188,8 @@ impl Settings {
         let option = |setting| match setting {
             Setting::Fps => "--fps",
             Setting::Zoom => "--zoom",
+            Setting::Bitrate => "--bitrate",
+            Setting::Latency => "--latency",
             Setting::Encoder => "--encoder",
         };
         Setting::ALL
@@ -218,6 +248,8 @@ mod tests {
         let mut settings = Settings::default();
         settings.put(Setting::Fps, "50");
         settings.put(Setting::Zoom, "stretch");
+        settings.put(Setting::Bitrate, "10000");
+        settings.put(Setting::Latency, "200");
         settings.put(Setting::Encoder, "x264");
         settings.others.insert("newer".into(), Value::Bool(true));
         for _ in 0..2 {
@@ -226,8 +258,8 @@ mod tests {
         }
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(
-            settings.args(),
-            ["--fps", "50", "--zoom", "stretch", "--encoder", "x264"]
+            settings.args().join(" "),
+            "--fps 50 --zoom stretch --bitrate 10000 --latency 200 --encoder x264"
         );
     }
 
@@ -237,6 +269,7 @@ mod tests {
         assert_eq!(read("empty", ""), default);
         assert_eq!(read("list", "[1]"), default);
         assert_eq!(read("values", r#"{"fps":"1000","zoom":""}"#), default);
+        assert_eq!(read("rate", r#"{"bitrate":"6","latency":"-1"}"#), default);
         let some = read("some", r#"{"zoom":"fill"}"#);
         assert_eq!((some.get(Setting::Zoom), &*some.fps), ("fill", "30"));
     }

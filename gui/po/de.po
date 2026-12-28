@@ -150,6 +150,12 @@ msgstr "Ausfüllen (schneidet Ränder ab)"
 msgid "Stretch (distorts)"
 msgstr "Strecken (verzerrt)"
 
+msgid "Bit rate (Mbit/s)"
+msgstr "Bitrate (Mbit/s)"
+
+msgid "Latency (ms)"
+msgstr "Latenz (ms)"
+
 msgid "Video encoder"
 msgstr "Video-Encoder"
 

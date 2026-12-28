@@ -150,6 +150,12 @@ msgstr "Doldur (kenarları keser)"
 msgid "Stretch (distorts)"
 msgstr "Uzat (görüntüyü bozar)"
 
+msgid "Bit rate (Mbit/s)"
+msgstr "Bit hızı (Mbit/s)"
+
+msgid "Latency (ms)"
+msgstr "Gecikme (ms)"
+
 msgid "Video encoder"
 msgstr "Video kodlayıcı"
 
