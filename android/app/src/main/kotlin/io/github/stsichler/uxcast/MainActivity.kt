@@ -52,6 +52,9 @@ open class MainActivity : Activity() {
     /** What the user chose last: the name of a receiver, or null for an address. */
     private var chosen: String? = null
 
+    /** The place that [showReceivers] selected, not the user. */
+    private var shown = 0
+
     private val replies = Messenger(
         Handler(Looper.getMainLooper()) { message ->
             if (message.what == CastService.MESSAGE_STATE) show(State.from(message.data))
@@ -95,8 +98,9 @@ open class MainActivity : Activity() {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val byAddress = position == names.size
                 address.visibility = if (byAddress) View.VISIBLE else View.GONE
-                // The only choice is none
-                if (names.isNotEmpty()) chosen = names.getOrNull(position)
+                // Else the one of the last time is lost while it is not found yet, and another one taken
+                if (position != shown) chosen = names.getOrNull(position)
+                shown = position
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -157,7 +161,9 @@ open class MainActivity : Activity() {
         // An unknown one may still be found
         val usable = names.indexOf(chosen).takeIf { it >= 0 }
             ?: all.indexOfFirst { it.open }.takeIf { it >= 0 && chosen == null && address.text.isEmpty() }
-        chooser.setSelection(usable ?: names.size)
+        if (usable != null) chosen = names[usable]
+        shown = usable ?: names.size
+        chooser.setSelection(shown)
     }
 
     override fun onDestroy() {
