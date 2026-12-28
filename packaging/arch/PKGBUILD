@@ -1,7 +1,7 @@
 # Maintainer: Stefan Sichler <stsichler@web.de>
 # For the AUR, see README.md: set pkgver, then updpkgsums && makepkg --printsrcinfo > .SRCINFO
 pkgname=uxcast
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc='Stream the desktop to UxPlay'
 arch=(x86_64 aarch64)
