@@ -150,6 +150,12 @@ msgstr "填充 (裁掉边缘)"
 msgid "Stretch (distorts)"
 msgstr "拉伸 (会变形)"
 
+msgid "Bit rate (Mbit/s)"
+msgstr "码率 (Mbit/s)"
+
+msgid "Latency (ms)"
+msgstr "延迟 (ms)"
+
 msgid "Video encoder"
 msgstr "视频编码器"
 

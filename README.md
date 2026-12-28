@@ -169,7 +169,8 @@ uxcast cast --window "Player"     # only the window with this in its title
 uxcast capture -t 5               # test capture and encoding, no receiver
 ```
 
-The GUI has frame rate, scaling and encoder in its menu under *Settings*, and remembers them.
+The GUI has frame rate, scaling, bit rate, latency and encoder in its menu under *Settings*, and
+remembers them.
 
 Without `--monitor`, X11 sends several monitors as one wide picture, Windows only the
 primary one.

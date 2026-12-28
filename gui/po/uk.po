@@ -150,6 +150,12 @@ msgstr "Заповнити (обрізає краї)"
 msgid "Stretch (distorts)"
 msgstr "Розтягнути (спотворює)"
 
+msgid "Bit rate (Mbit/s)"
+msgstr "Бітрейт (Мбіт/с)"
+
+msgid "Latency (ms)"
+msgstr "Затримка (мс)"
+
 msgid "Video encoder"
 msgstr "Відеокодер"
 

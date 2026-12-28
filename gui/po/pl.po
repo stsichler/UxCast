@@ -150,6 +150,12 @@ msgstr "Wypełnij (przycina krawędzie)"
 msgid "Stretch (distorts)"
 msgstr "Rozciągnij (zniekształca)"
 
+msgid "Bit rate (Mbit/s)"
+msgstr "Przepływność (Mbit/s)"
+
+msgid "Latency (ms)"
+msgstr "Opóźnienie (ms)"
+
 msgid "Video encoder"
 msgstr "Koder wideo"
 
