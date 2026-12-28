@@ -5,10 +5,10 @@
   </picture>
 </p>
 
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-lightgrey.svg) ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-blue.svg) ![Made with AI](https://img.shields.io/badge/Made%20with-AI-orange.svg)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20Android-lightgrey.svg) ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-blue.svg) ![Made with AI](https://img.shields.io/badge/Made%20with-AI-orange.svg)
 
-**Mirror your Linux or Windows desktop – picture and sound – to a Linux
-machine**, e.g. a Raspberry Pi on a TV. The receiver is
+**Mirror your Linux or Windows desktop or your Android device – picture and
+sound – to a Linux machine**, e.g. a Raspberry Pi on a TV. The receiver is
 [UxPlay](https://github.com/FDH2/UxPlay), the open-source AirPlay server.
 
 [Project page](https://stsichler.github.io/UxCast/)
@@ -47,16 +47,16 @@ second, and leave `-h265` off.
 
 ## Features
 
-- Screen: X11, Wayland (via the desktop's ScreenCast portal) or Windows; also a
-  single monitor or window, which may change its size meanwhile.
+- Screen: X11, Wayland (via the desktop's ScreenCast portal), Windows or Android; on
+  computers also a single monitor or window, which may change its size meanwhile.
 - Scaled to the output size with black bars. Without bars: `--zoom fill` cuts off
   the edges (good for films on a 16:10 screen), `--zoom stretch` distorts the picture.
 - Sound: whatever the default output plays (PulseAudio, PipeWire or
-  Windows), compressed without loss.
+  Windows), or the apps on Android, compressed without loss.
 - Video: H.264, or H.265 if the receiver accepts it (UxPlay `-h265`) and a
   hardware encoder works. Encoders: NVIDIA NVENC, Intel Quick Sync,
-  AMD, and on Linux VA-API (Intel, AMD); in software x264 and OpenH264 (Linux) or
-  the encoder of Windows.
+  AMD, on Linux VA-API (Intel, AMD), and that of the Android device; in software x264 and
+  OpenH264 (Linux) or the encoder of Windows.
 - Plays 100 ms late to even out the network; `--latency` changes that.
 - Constant memory use: buffers are created at the start and then reused.
 - Icon in the panel or taskbar while streaming, with a menu to stop. On GNOME and KDE with
@@ -71,6 +71,8 @@ second, and leave `-h265` off.
 Packages for x64 and ARM64 are on the
 [releases page](https://github.com/stsichler/UxCast/releases):
 
+- **Android 10 or newer:** `uxcast-…-android.apk`, for devices with ARM processor (64 or
+  32 bit). Android asks whether your browser or file manager may install apps.
 - **Windows 11:** `uxcast-…-setup.exe`, with GUI and command-line tool. Then start UxCast in
   the Start menu, or use `uxcast` in a new terminal.
   It is not signed yet, so Windows may warn: *More info*, *Run anyway*.
@@ -151,6 +153,11 @@ with GTK 4 and libadwaita 1.5 or newer (`libadwaita-1-dev`): add
 
 `packaging/linux/local.sh` builds packages to try (`.deb`, `.rpm`, Flatpak; needs Docker).
 
+For Android, `cd android && ./gradlew installDebug` builds the app and installs it on the
+connected device. Needs JDK 17 or newer, the Android SDK (platform 36) with NDK r28, its folder in
+`ANDROID_HOME`, and `rustup target add` with `aarch64-linux-android armv7-linux-androideabi
+x86_64-linux-android i686-linux-android`. `packaging/android/build.sh` builds the package.
+
 If capturing or encoding fails on Windows, try GStreamer instead: install
 [it](https://gstreamer.freedesktop.org/download/) (MSVC, tested with 1.28), put
 its `bin` folder in `PATH` and its `lib\pkgconfig` in `PKG_CONFIG_PATH`, and
@@ -179,7 +186,20 @@ On Wayland the desktop asks once which screen to share. `--monitor ask` asks aga
 `--window ask` offers windows.
 All commands and parameters: `uxcast --help`.
 
-**For other programs**, e.g. a graphical interface: `scan --json`, `sources --json`,
+### Android
+
+Choose the receiver in the app and start. The tile *UxCast* for the quick settings does the
+same from within any app.
+
+- Android asks each time whether UxCast may capture the screen.
+- For the sound it asks for the microphone, which UxCast does not use. Apps can forbid
+  capturing their sound.
+- While the lock screen is shown, the receiver gets a black picture, so nobody can read your
+  PIN. Newer versions of Android may end the stream instead.
+
+### For other programs
+
+For example a graphical interface can use `scan --json`, `sources --json`,
 `encoders --json`, and `cast --json`. The latter reports one JSON object per line, and reads from
 standard input: `yes` or `no` after `ask_trust`, the PIN after `ask_pin`, and `stop`.
 It also stops when standard input is closed. The events are in
@@ -194,7 +214,7 @@ device, UxCast remembers the key of each receiver, as ssh does:
   otherwise whether you trust its key. On the receiver, `openssl pkey -in
   ~/.uxplay.pem -noout -text_pub` prints the key to compare.
 - **Changed key:** UxCast refuses to connect. If you know the reason:
-  `uxcast forget "Living Room"`.
+  `uxcast forget "Living Room"`; on Android delete the data of the app.
 - **Start UxPlay with `-key`.** Without it, anyone on the network can compute
   the receiver's private key; UxCast warns about that. Other users of the
   receiver should not read the key: `chmod 600 ~/.uxplay.pem`.
@@ -219,7 +239,7 @@ name.
 - A single window comes without its menus and dialogs, as these are windows of their own.
 - One receiver per cast.
 - The TV lags behind by 100 ms or more: fine for films, not for fast games.
-- The sound keeps playing on the computer, too.
+- The sound keeps playing on the computer or Android device, too.
 - No password (UxPlay `-pw`); use `-pin`.
 
 ## Development
