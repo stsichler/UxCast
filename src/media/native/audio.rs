@@ -353,7 +353,7 @@ impl Loopback {
         let (mut position, mut time) = (0, 0);
         // SAFETY: valid pointers
         unsafe { self.clock.GetPosition(&mut position, Some(&mut time)) }.ok()?;
-        (position > 0).then(|| time as f64 / 1e7 - position as f64 / self.ticks as f64)
+        (position > 0).then_some(time as f64 / 1e7 - position as f64 / self.ticks as f64)
     }
 
     /// Look for the marks in captured sound.
