@@ -14,8 +14,7 @@ apt-get install -y -qq --no-install-recommends pkg-config dpkg-dev rpm \
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
     gstreamer1.0-plugins-{base,good,bad,ugly} >/dev/null
 
-cargo install --quiet --locked cargo-deb --version 3.8.0
-cargo install --quiet --locked cargo-generate-rpm --version 0.21.1
+. packaging/linux/tools.sh
 cargo test --locked
 cargo deb --locked --output target/packages/
 strip target/release/uxcast

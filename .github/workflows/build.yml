@@ -21,8 +21,25 @@ env:
   INNO_SHA256: 9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732
 
 jobs:
-  files:
-    name: Lint, license texts, source
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libadwaita-1-dev
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: The GUI, with GTK and with Slint
+        working-directory: gui
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features --features gtk -- -D warnings
+
+  # Only this one keeps the packages waiting
+  licenses:
+    name: License texts
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -36,26 +53,64 @@ jobs:
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny,cargo-about
-      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy,rust-docs && rustup default stable
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libadwaita-1-dev
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - name: The GUI, with GTK and with Slint
-        working-directory: gui
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --locked --all-targets --no-default-features --features gtk -- -D warnings
-      - run: scripts/release-files.sh "${{ github.ref_type == 'tag' && github.ref_name || 'HEAD' }}"
+      - run: rustup toolchain install stable --profile minimal -c rust-docs && rustup default stable
+      - run: scripts/release-files.sh "${{ github.ref_type == 'tag' && github.ref_name || 'HEAD' }}" licenses
       - uses: actions/upload-artifact@v7
         with:
-          name: files
+          name: licenses
+          path: target/release-files/*/
+          if-no-files-found: error
+
+  source:
+    name: Source with dependencies
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: scripts/release-files.sh "${{ github.ref_type == 'tag' && github.ref_name || 'HEAD' }}" source
+      - uses: actions/upload-artifact@v7
+        with:
+          name: source
           path: target/release-files/*/
           if-no-files-found: error
 
   linux:
-    name: Linux ${{ matrix.arch }}
-    needs: files
+    name: Linux ${{ matrix.arch }}, ${{ matrix.part }}
+    needs: licenses
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        part: [uxcast, gtk, slint]
+        include:
+          - { arch: x64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+          - { part: uxcast, image: "rust:1-bookworm", script: build.sh }
+          - { part: gtk, image: "ubuntu:24.04", script: build-gui.sh gtk }
+          - { part: slint, image: "rust:1-bookworm", script: build-gui.sh slint }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+          path: target/files
+      # Not the dependencies: packages are always compiled anew
+      - uses: actions/cache@v6
+        with:
+          path: target/tools
+          key: tools-${{ matrix.arch }}-${{ matrix.image }}-${{ hashFiles('packaging/linux/tools.sh') }}
+      - name: Test and package
+        run: docker run --rm -v "$PWD:/src" -w /src ${{ matrix.image }} packaging/linux/${{ matrix.script }} target/files/*/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-linux-${{ matrix.arch }}-${{ matrix.part }}
+          path: target/packages/*
+          if-no-files-found: error
+
+  linux-install:
+    name: Linux ${{ matrix.arch }}, install and capture
+    needs: linux
     strategy:
       fail-fast: false
       matrix:
@@ -67,49 +122,54 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: files
+          pattern: package-linux-${{ matrix.arch }}-*
+          merge-multiple: true
+          path: target/packages
+      - run: command -v Xvfb || { sudo apt-get update -qq && sudo apt-get install -y -qq xvfb; }
+      - run: packaging/linux/test-all.sh target/packages
+
+  flatpak:
+    name: Linux ${{ matrix.arch }}, Flatpak
+    needs: [licenses, linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
           path: target/files
-      - name: Test and package
-        run: docker run --rm -v "$PWD:/src" -w /src rust:1-bookworm packaging/linux/build.sh target/files/*/
-      - name: Test and package the GUI with GTK
-        run: docker run --rm -v "$PWD:/src" -w /src ubuntu:24.04 packaging/linux/build-gui.sh gtk target/files/*/
-      - name: Test and package the GUI with Slint
-        run: docker run --rm -v "$PWD:/src" -w /src rust:1-bookworm packaging/linux/build-gui.sh slint target/files/*/
-      - name: Install and capture
-        run: |
-          command -v Xvfb >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq xvfb; }
-          Xvfb :7 -ac -screen 0 1024x768x24 &
-          failed=
-          for image in debian:12 debian:13 ubuntu:24.04 ubuntu:26.04 fedora:latest almalinux:10 \
-              opensuse/leap:16.0 opensuse/tumbleweed; do
-            echo "::group::$image"
-            docker run --rm -v "$PWD/target/packages:/packages:ro" -v "$PWD/packaging/linux:/test:ro" \
-              -v /tmp/.X11-unix:/tmp/.X11-unix -e DISPLAY=:7 \
-              "$image" /test/test-install.sh || failed="$failed $image"
-            echo "::endgroup::"
-          done
-          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
-      - name: Flatpak
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-linux-${{ matrix.arch }}-*
+          merge-multiple: true
+          path: target/packages
+      - name: Build, install and capture
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq flatpak librsvg2-common # checks the icon
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//26.08
           mkdir licenses && cp LICENSE target/files/*/{THIRD-PARTY-LICENSES*.txt,COPYRIGHT-library.html} licenses/
-          sudo chown -R "$USER" target
-          packaging/linux/flatpak.sh target/{release/uxcast,gui/slint/release/uxcast-gui} licenses target/packages
-          flatpak install --user -y --noninteractive --bundle target/packages/*.flatpak
+          for name in uxcast uxcast-gui-slint; do dpkg-deb -x target/packages/${name}_[0-9]*.deb target/programs; done
+          packaging/linux/flatpak.sh target/programs/usr/bin/{uxcast,uxcast-gui} licenses target/flatpak
+          flatpak install --user -y --noninteractive --bundle target/flatpak/*.flatpak
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           flatpak list --user --columns=application,version | grep -P "^io.github.stsichler.UxCast\t\Q$version\E$"
           flatpak run --user --command=uxcast io.github.stsichler.UxCast capture -t 2 --video test --audio test
       - uses: actions/upload-artifact@v7
         with:
-          name: package-linux-${{ matrix.arch }}
-          path: target/packages/*
+          name: package-linux-${{ matrix.arch }}-flatpak
+          path: target/flatpak/*
           if-no-files-found: error
 
   windows:
     name: Windows ${{ matrix.arch }}
-    needs: files
+    needs: licenses
     strategy:
       fail-fast: false
       matrix:
@@ -124,7 +184,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: files
+          name: licenses
           path: target/files
       - run: rustup toolchain install stable --profile minimal -c clippy && rustup default stable
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -162,7 +222,7 @@ jobs:
   release:
     name: Draft of the release
     if: github.ref_type == 'tag'
-    needs: [files, linux, windows]
+    needs: [lint, licenses, source, linux, linux-install, flatpak, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

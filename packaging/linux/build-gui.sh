@@ -33,9 +33,7 @@ if [ "$1" = gtk ]; then
     rustup default stable
 fi
 
-cargo install --quiet --locked cargo-deb --version 3.8.0
-cargo install --quiet --locked cargo-generate-rpm --version 0.21.1
-export PATH=$HOME/.cargo/bin:$PATH
+. packaging/linux/tools.sh
 desktop-file-validate data/*.desktop
 appstreamcli validate --no-net data/*.metainfo.xml
 cd gui
