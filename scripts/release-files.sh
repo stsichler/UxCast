@@ -25,7 +25,7 @@ if [ "$only" != source ]; then
 
     cargo deny --locked check licenses bans sources
     cargo deny --locked --manifest-path gui/Cargo.toml check licenses bans sources
-    cargo deny --locked --manifest-path android/native/Cargo.toml check --config "$PWD/deny.toml" licenses bans sources
+    cargo deny --locked --manifest-path android/native/Cargo.toml check licenses bans sources
 
     cp LICENSE "$std" "$out/"
     cargo about generate --locked --all-features --fail -o "$out/THIRD-PARTY-LICENSES.txt" about.hbs
