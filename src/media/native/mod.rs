@@ -10,6 +10,7 @@
 mod audio;
 mod cursor;
 mod encoder;
+mod marks;
 mod scale;
 mod screen;
 mod shader;
