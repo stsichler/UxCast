@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UxCast – mirror your desktop to UxPlay</title>
-<meta name="description" content="Mirror your Linux or Windows desktop, picture and sound, to a Raspberry Pi or another Linux machine that runs UxPlay.">
+<title>UxCast – mirror your screen to UxPlay</title>
+<meta name="description" content="Mirror your Linux or Windows desktop or your Android device, picture and sound, to a Raspberry Pi or another Linux machine that runs UxPlay.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="uxcast.svg" type="image/svg+xml">
 <!-- No fonts, scripts or counters from other servers. Only the newest version is looked up at GitHub -->
@@ -19,12 +19,12 @@
 
   <div class="top">
     <div>
-      <h1>Your desktop on the TV, picture and sound</h1>
-      <p>UxCast mirrors a Linux or Windows desktop to a Linux machine, e.g. a Raspberry Pi
-        on a TV. The receiver is <a href="https://github.com/FDH2/UxPlay">UxPlay</a>,
+      <h1>Your screen on the TV, picture and sound</h1>
+      <p>UxCast mirrors a Linux or Windows desktop or an Android device to a Linux machine,
+        e.g. a Raspberry Pi on a TV. The receiver is <a href="https://github.com/FDH2/UxPlay">UxPlay</a>,
         the open-source AirPlay server.</p>
       <div class="buttons">
-        <a class="button main" id="download" href="#install">Downloads for Linux and Windows</a>
+        <a class="button main" id="download" href="#install">Downloads for Linux, Windows and Android</a>
         <a class="button" href="https://github.com/stsichler/UxCast">Source on GitHub</a>
       </div>
       <p class="version"><span id="version"></span><a href="#install">All downloads</a> ·
@@ -36,12 +36,12 @@
 
   <h2>Features</h2>
   <ul>
-    <li>Shares the whole desktop, a monitor or a single window.</li>
-    <li>Works with Windows 11, and on Linux with X11 and Wayland.</li>
-    <li>Sends H.264 or H.265, encoded by the graphics card if possible.</li>
+    <li>Shares the whole screen, on computers also one monitor or a single window.</li>
+    <li>Works with Windows 11, Android 10 or newer, and on Linux with X11 and Wayland.</li>
+    <li>Sends H.264 or H.265, encoded by the graphics hardware if possible.</li>
     <li>Compresses the sound without loss.</li>
     <li>Encrypts, and streams only to receivers you trust.</li>
-    <li>Comes with a GUI and a command-line tool.</li>
+    <li>Comes with a GUI and, for computers, a command-line tool.</li>
   </ul>
 
   <h2>Requirements</h2>
@@ -58,6 +58,8 @@
     <tr><td>Windows 11</td><td>GUI and command-line tool</td>
       <td><a data-file="uxcast-{v}-windows-x64-setup.exe" href="https://github.com/stsichler/UxCast/releases">Installer</a></td>
       <td><a data-file="uxcast-{v}-windows-arm64-setup.exe" href="https://github.com/stsichler/UxCast/releases">Installer</a></td></tr>
+    <tr><td>Android</td><td>App, also for 32-bit ARM</td><td>–</td>
+      <td><a data-file="uxcast-{v}-android.apk" href="https://github.com/stsichler/UxCast/releases">.apk</a></td></tr>
     <tr><td>Any Linux</td><td>GUI and command-line tool</td>
       <td><a data-file="uxcast-{v}-x86_64.flatpak" href="https://github.com/stsichler/UxCast/releases">Flatpak</a></td>
       <td><a data-file="uxcast-{v}-aarch64.flatpak" href="https://github.com/stsichler/UxCast/releases">Flatpak</a></td></tr>
@@ -84,8 +86,7 @@
   <p>As <code>.deb</code> or <code>.rpm</code>, the GUI also needs the command-line tool. Install only one
     of the two GUIs.</p>
   <p>Commands and supported versions are in the
-    <a href="https://github.com/stsichler/UxCast#install">README</a>. There is no version for Android, iPhone or
-    Mac.</p>
+    <a href="https://github.com/stsichler/UxCast#install">README</a>. There is no version for iPhone or Mac.</p>
 
   <h2>Help and donate</h2>
   <p>Something does not work? <a href="https://github.com/stsichler/UxCast/issues">Open an issue</a>.
@@ -121,16 +122,19 @@
 
     // The browser does not tell the distribution, so Flatpak. Android calls itself Linux, too
     const agent = navigator.userAgent;
-    const windows = /Windows NT/.test(agent);
-    if (!windows && (!/Linux/.test(agent) || /Android/.test(agent))) return;
+    const system = ['Windows NT', 'Android', 'Linux'].find(name => agent.includes(name));
+    if (!system) return;
     const arm = await isArm();
-    const url = urls.get(windows
-      ? `uxcast-${version}-windows-${arm ? 'arm64' : 'x64'}-setup.exe`
-      : `uxcast-${version}-${arm ? 'aarch64' : 'x86_64'}.flatpak`);
+    const [file, text] = {
+      'Windows NT': [`windows-${arm ? 'arm64' : 'x64'}-setup.exe`, 'Windows 11'],
+      'Android': ['android.apk', 'Android'],
+      'Linux': [`${arm ? 'aarch64' : 'x86_64'}.flatpak`, 'Linux (Flatpak)'],
+    }[system];
+    const url = urls.get(`uxcast-${version}-${file}`);
     if (!url) return;
     const button = document.getElementById('download');
     button.href = url;
-    button.textContent = windows ? 'Download for Windows 11' : 'Download for Linux (Flatpak)';
+    button.textContent = `Download for ${text}`;
   }
   complete().catch(() => {});
 </script>
