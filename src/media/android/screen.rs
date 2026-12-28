@@ -8,7 +8,7 @@
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -63,6 +63,17 @@ pub fn set_screen_size(width: u32, height: u32) {
 pub fn screen_size() -> Option<(u32, u32)> {
     let size = SCREEN.load(Relaxed);
     (size != 0).then_some(((size >> 32) as u32, size as u32))
+}
+
+/// Whether to send black instead of the screen; the app tells it.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_hidden(hidden: bool) {
+    HIDDEN.store(hidden, Relaxed);
+}
+
+pub fn hidden() -> bool {
+    HIDDEN.load(Relaxed)
 }
 
 /// A surface for the screen, with its size.

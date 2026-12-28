@@ -67,6 +67,7 @@ unsafe extern "C" {
         data: *const c_void,
     );
     fn glViewport(x: i32, y: i32, width: i32, height: i32);
+    fn glClear(buffers: u32);
     fn glDrawArrays(mode: u32, first: i32, count: i32);
     fn glGetError() -> u32;
 }
@@ -270,6 +271,13 @@ impl Painter {
         self.finish(WHOLE, time)
     }
 
+    pub fn draw_black(&mut self, time: Duration) -> Result<()> {
+        const COLORS: u32 = 0x4000;
+        // SAFETY: plain value; clears to black unless told otherwise
+        unsafe { glClear(COLORS) };
+        self.submit(time)
+    }
+
     /// Fill the surface and hand it to the encoder.
     fn finish(&mut self, [left, top, right, bottom]: Part, time: Duration) -> Result<()> {
         #[rustfmt::skip]
@@ -285,6 +293,14 @@ impl Painter {
         unsafe {
             glVertexAttribPointer(0, 4, FLOAT, 0, 16, corners.as_ptr().cast());
             glDrawArrays(TRIANGLE_STRIP, 0, 4);
+        }
+        self.submit(time)
+    }
+
+    /// Hand what was drawn to the encoder.
+    fn submit(&mut self, time: Duration) -> Result<()> {
+        // SAFETY: display and target are ours
+        unsafe {
             let error = glGetError();
             ensure!(error == 0, "OpenGL cannot draw (error {error:#x})");
             (self.extensions.presentation_time)(self.display, self.target, time.as_nanos() as i64);

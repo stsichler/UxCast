@@ -2,6 +2,7 @@ package io.github.stsichler.uxcast
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -57,6 +58,9 @@ class CastService : Service() {
 
     /** Android tells the size of what is captured. */
     private var contentSized = false
+
+    /** At the last check, see [hideLockScreen]. */
+    private var wasLocked = false
     private var codec = ""
     private var projection: MediaProjection? = null
     private var input: FileOutputStream? = null
@@ -79,12 +83,13 @@ class CastService : Service() {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.channel), NotificationManager.IMPORTANCE_LOW)
         )
+        val sound = intent.getBooleanExtra(EXTRA_SOUND, false) &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        // Without it Android mutes the captured sound while another app is in front
+        if (sound && Build.VERSION.SDK_INT >= 30) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         // Android wants this before the projection
-        startForeground(
-            NOTIFICATION,
-            notification(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
-        )
+        startForeground(NOTIFICATION, notification(), types)
         @Suppress("DEPRECATION")
         val permission: Intent? = intent.getParcelableExtra(EXTRA_PERMISSION)
         val projection = permission?.let {
@@ -111,11 +116,10 @@ class CastService : Service() {
             handler,
         )
         followScreenSize()
+        hideLockScreen()
         connectStandardStreams()
         Os.setenv("XDG_CONFIG_HOME", filesDir.path, true)
         Os.setenv(Native.SERVICES, intent.getStringExtra(EXTRA_SERVICES) ?: "[]", true)
-        val sound = intent.getBooleanExtra(EXTRA_SOUND, false) &&
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         // Each extra has the name of its option
         val settings = Setting.entries.associate { it to intent.getStringExtra(it.option).orEmpty() }
         val delay = if (sound) SoundDelay(projection) else null
@@ -163,6 +167,15 @@ class CastService : Service() {
             },
             handler,
         )
+    }
+
+    /** Others must not see how the device is unlocked. Goes on until the process ends. */
+    private fun hideLockScreen() {
+        val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        // Once more after it: the last digit may still be fading out
+        Native.setHidden(locked || wasLocked)
+        wasLocked = locked
+        handler.postDelayed(::hideLockScreen, LOCK_CHECK_MILLIS)
     }
 
     /** Draw the screen into the surface of each new capture. */
@@ -337,6 +350,9 @@ class CastService : Service() {
         private const val TAG = "UxCast"
         private const val CHANNEL = "cast"
         private const val NOTIFICATION = 1
+
+        /** Much less than it takes to enter anything. */
+        private const val LOCK_CHECK_MILLIS = 200L
 
         const val ACTION_STOP = "stop"
         const val EXTRA_RECEIVER = "receiver"

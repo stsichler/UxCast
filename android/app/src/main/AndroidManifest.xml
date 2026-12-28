@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Android asks for this also if only the sound of apps is captured -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -35,11 +36,12 @@
             android:taskAffinity=""
             android:theme="@style/Theme.Tile" />
 
-        <!-- In its own process: the Rust part casts once per process -->
+        <!-- In its own process: the Rust part casts once per process.
+             microphone: else Android mutes the captured sound while another app is in front -->
         <service
             android:name=".CastService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection"
+            android:foregroundServiceType="mediaProjection|microphone"
             android:process=":cast" />
 
         <service

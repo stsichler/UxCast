@@ -65,6 +65,12 @@ extern "C" fn screen_size(_env: *mut c_void, _class: *mut c_void, width: i32, he
     media::set_screen_size(width.max(0) as u32, height.max(0) as u32);
 }
 
+/// Whether to send black instead of the screen.
+#[unsafe(export_name = "Java_io_github_stsichler_uxcast_Native_setHidden")]
+extern "C" fn hidden(_env: *mut c_void, _class: *mut c_void, hidden: u8) {
+    media::set_hidden(hidden != 0);
+}
+
 /// Wait up to a second until sound is wanted. Returns whether it is.
 #[unsafe(export_name = "Java_io_github_stsichler_uxcast_Native_soundWanted")]
 extern "C" fn sound_wanted(_env: *mut c_void, _class: *mut c_void) -> u8 {

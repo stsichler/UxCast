@@ -33,6 +33,10 @@ object Native {
     @JvmStatic
     external fun setScreenSize(width: Int, height: Int)
 
+    /** Whether to send black instead of the screen. */
+    @JvmStatic
+    external fun setHidden(hidden: Boolean)
+
     /** Wait up to a second until sound is wanted. Returns whether it is. */
     @JvmStatic
     external fun soundWanted(): Boolean

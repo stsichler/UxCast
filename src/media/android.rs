@@ -27,7 +27,7 @@ use codec::{MediaCodec, Surface};
 use gl::Painter;
 use screen::{Events, Screen, Woken};
 
-pub use screen::{next_surface, set_screen_size};
+pub use screen::{next_surface, set_hidden, set_screen_size};
 pub use sound::{Audio, wanted_within as sound_wanted_within};
 
 /// Only one encoded frame is in use at a time; a spare one.
@@ -158,6 +158,10 @@ impl Session {
                 let Some(picture) = screen.picture()? else {
                     return Ok(false);
                 };
+                if screen::hidden() {
+                    self.painter.draw_black(time)?;
+                    return Ok(true);
+                }
                 let part = screen::part(self.zoom, self.size, screen::screen_size());
                 // SAFETY: the picture is valid until the next one
                 unsafe { self.painter.draw(picture, part, time)? };

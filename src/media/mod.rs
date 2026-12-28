@@ -54,7 +54,7 @@ use native as backend;
 use {windows as _, windows_core as _};
 
 #[cfg(target_os = "android")]
-pub use android::{next_surface, set_screen_size, sound_wanted_within};
+pub use android::{next_surface, set_hidden, set_screen_size, sound_wanted_within};
 pub use audio::{AudioConfig, AudioFrame, AudioSource, AudioStream};
 #[cfg(not(windows))]
 pub use backend::list_sources;
